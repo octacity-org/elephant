@@ -8,6 +8,7 @@ import (
 	native "github.com/ata-sesli/zova/bindings/go"
 
 	"elephant/internal/model"
+	"elephant/internal/storage"
 )
 
 // escapeLike escapes SQL LIKE wildcards so text search is literal and bounded.
@@ -92,20 +93,25 @@ func (t *transaction) Search(p model.Project, q model.SearchQuery) ([]model.Entr
 }
 
 // Incoming lists edges pointing at a node, used for file history and reverse
-// graph walks. Results are capped to keep traversal bounded.
-func (t *transaction) Incoming(id string) ([]model.Relation, error) {
-	ns, err := t.db.GraphNeighbors(native.GraphNeighborsOptions{GraphName: graph, NodeID: id, Direction: native.GraphNeighborIncoming, Limit: 101})
+// graph walks. Zova returns neighbors oldest first and cannot page them, so
+// this reads up to storage.MaxIncoming edges and reports whether more exist.
+func (t *transaction) Incoming(id string) ([]model.Relation, bool, error) {
+	ns, err := t.db.GraphNeighbors(native.GraphNeighborsOptions{GraphName: graph, NodeID: id, Direction: native.GraphNeighborIncoming, Limit: storage.MaxIncoming + 1})
 	var nativeErr *native.Error
 	if errors.As(err, &nativeErr) && nativeErr.Status == native.StatusGraphNodeNotFound {
 		// A file or entry node that was never linked has no incoming edges.
-		return []model.Relation{}, nil
+		return []model.Relation{}, false, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", model.ErrStorage, err)
+		return nil, false, fmt.Errorf("%w: %w", model.ErrStorage, err)
+	}
+	truncated := len(ns) > storage.MaxIncoming
+	if truncated {
+		ns = ns[:storage.MaxIncoming]
 	}
 	out := make([]model.Relation, 0, len(ns))
 	for _, n := range ns {
 		out = append(out, model.Relation{From: n.NodeID, Type: n.EdgeType, To: id})
 	}
-	return out, nil
+	return out, truncated, nil
 }
