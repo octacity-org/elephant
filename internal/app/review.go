@@ -200,7 +200,7 @@ func (s *Service) Review(ctx context.Context, cwd string, opts *ReviewOptions) (
 					out = append(out, finding)
 				}
 				if e.Kind == model.Decision && e.Status == "superseded" {
-					incoming, err := tx.Incoming(model.EntryNode(t.project, e.ID))
+					incoming, truncated, err := tx.Incoming(model.EntryNode(t.project, e.ID))
 					if err != nil {
 						// Storage without reverse edges: report unavailable, not inconsistency.
 						out = append(out, ReviewFinding{Code: CodeSupersessionAnomaly, Severity: "medium", Source: t.source, EntryID: e.ID, Detail: "supersession graph unavailable for this entry", Action: "inspect the decision and its replacement explicitly"})
@@ -213,7 +213,11 @@ func (s *Service) Review(ctx context.Context, cwd string, opts *ReviewOptions) (
 							break
 						}
 					}
-					if !found {
+					switch {
+					case !found && truncated:
+						// The supersedes edge may be among the edges past the cap.
+						out = append(out, ReviewFinding{Code: CodeSupersessionAnomaly, Severity: "low", Source: t.source, EntryID: e.ID, Detail: fmt.Sprintf("decision %s has more than %d incoming edges; its supersedes edge could not be checked", e.ID, storage.MaxIncoming), Action: "inspect the decision and its replacement explicitly"})
+					case !found:
 						out = append(out, ReviewFinding{Code: CodeSupersessionAnomaly, Severity: "medium", Source: t.source, EntryID: e.ID, Detail: fmt.Sprintf("decision %s is superseded but has no incoming supersedes edge", e.ID), Action: "inspect the decision and link its replacement explicitly"})
 					}
 				}

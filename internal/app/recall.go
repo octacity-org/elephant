@@ -372,9 +372,12 @@ func changedFileEntries(tx storage.Tx, p model.Project, paths []string, truncate
 		if err != nil {
 			continue
 		}
-		entries, err := fileEntries(tx, p, clean)
+		entries, linksTruncated, err := fileEntries(tx, p, clean)
 		if err != nil {
 			return nil, err
+		}
+		if linksTruncated {
+			truncated["changed_files"] = true
 		}
 		if len(entries) == 0 {
 			continue

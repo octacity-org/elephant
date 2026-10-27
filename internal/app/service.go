@@ -62,7 +62,10 @@ type Record struct {
 	Tags      []string         `json:"tags"`
 	Relations []model.Relation `json:"relations"`
 	Incoming  []model.Relation `json:"incoming"`
-	Evidence  []model.Evidence `json:"evidence"`
+	// IncomingTruncated is set when the entry has more incoming edges than
+	// storage.MaxIncoming; the newest ones are then missing.
+	IncomingTruncated bool             `json:"incoming_truncated,omitempty"`
+	Evidence          []model.Evidence `json:"evidence"`
 }
 type Status struct {
 	Project model.Project    `json:"project"`
@@ -198,10 +201,11 @@ func record(tx storage.Tx, p model.Project, e model.Entry) (Record, error) {
 		return out, err
 	}
 	out.Tags = tagsOf(out.Relations)
-	incoming, err := tx.Incoming(model.EntryNode(p, e.ID))
+	incoming, truncated, err := tx.Incoming(model.EntryNode(p, e.ID))
 	if err != nil {
 		return out, err
 	}
+	out.IncomingTruncated = truncated
 	for _, r := range incoming {
 		if inProject(p, r.From) || strings.HasPrefix(r.From, "checkpoint:"+p.TableName+":") {
 			out.Incoming = append(out.Incoming, r)

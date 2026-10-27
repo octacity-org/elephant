@@ -189,7 +189,7 @@ func (t *fakeTx) Relations(nodeID string) ([]model.Relation, error) {
 	return append([]model.Relation(nil), t.st.links[nodeID]...), nil
 }
 
-func (t *fakeTx) Incoming(nodeID string) ([]model.Relation, error) {
+func (t *fakeTx) Incoming(nodeID string) ([]model.Relation, bool, error) {
 	out := []model.Relation{}
 	for from, links := range t.st.links {
 		for _, r := range links {
@@ -204,7 +204,7 @@ func (t *fakeTx) Incoming(nodeID string) ([]model.Relation, error) {
 		}
 		return out[i].From < out[j].From
 	})
-	return out, nil
+	return out, false, nil
 }
 
 // Search mirrors the real store's deterministic text retrieval over the fake

@@ -480,7 +480,7 @@ func (s *Service) Related(ctx context.Context, cwd, entryID, direction, edge str
 				}
 			}
 			if direction == "incoming" || direction == "both" {
-				links, err := tx.Incoming(cur.node)
+				links, _, err := tx.Incoming(cur.node)
 				if err != nil {
 					return err
 				}
@@ -569,6 +569,9 @@ func projectEntryID(p model.Project, node string) (string, bool) {
 }
 
 // History lists entries linked to one repository-relative file, newest first.
+// Its output has no truncation field: a file with more than
+// storage.MaxIncoming links loses its newest entries silently here, while
+// recall reports the same case as truncated changed_files.
 func (s *Service) History(ctx context.Context, cwd, file string, limit int) (out []model.Entry, err error) {
 	out = []model.Entry{}
 	if limit <= 0 || limit > 50 {
@@ -587,7 +590,7 @@ func (s *Service) History(ctx context.Context, cwd, file string, limit int) (out
 		if err != nil {
 			return err
 		}
-		if out, err = fileEntries(tx, project, clean); err != nil {
+		if out, _, err = fileEntries(tx, project, clean); err != nil {
 			return err
 		}
 		if len(out) > limit {
@@ -599,12 +602,13 @@ func (s *Service) History(ctx context.Context, cwd, file string, limit int) (out
 }
 
 // fileEntries lists this project's entries linked to one clean
-// repository-relative file, newest first.
-func fileEntries(tx storage.Tx, project model.Project, clean string) ([]model.Entry, error) {
-	out := []model.Entry{}
-	incoming, err := tx.Incoming("file:" + project.ID + ":" + clean)
+// repository-relative file, newest first. truncated reports that the file has
+// more than storage.MaxIncoming links, so the newest entries may be missing.
+func fileEntries(tx storage.Tx, project model.Project, clean string) (out []model.Entry, truncated bool, err error) {
+	out = []model.Entry{}
+	incoming, truncated, err := tx.Incoming("file:" + project.ID + ":" + clean)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	seen := map[string]bool{}
 	for _, r := range incoming {
@@ -625,7 +629,7 @@ func fileEntries(tx storage.Tx, project model.Project, clean string) ([]model.En
 		}
 		return out[i].UpdatedAt.After(out[j].UpdatedAt)
 	})
-	return out, nil
+	return out, truncated, nil
 }
 
 // isSubset reports whether every element of want is in have.

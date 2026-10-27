@@ -7,6 +7,10 @@ import (
 	"elephant/internal/model"
 )
 
+// MaxIncoming bounds how many incoming edges Tx.Incoming returns for one node.
+// It is a safety cap far above normal use; callers report truncation.
+const MaxIncoming = 10000
+
 // Store serializes a complete operation in a transaction, including graph edits.
 type Store interface {
 	Transact(context.Context, func(Tx) error) error
@@ -47,5 +51,7 @@ type Tx interface {
 	GetCheckpoint(model.Project, string) (model.Checkpoint, error)
 	ListCheckpoints(model.Project, int, int) ([]model.Checkpoint, error)
 	Search(model.Project, model.SearchQuery) ([]model.Entry, error)
-	Incoming(string) ([]model.Relation, error)
+	// Incoming lists edges pointing at a node, oldest first, and reports
+	// whether more than MaxIncoming edges exist.
+	Incoming(string) ([]model.Relation, bool, error)
 }

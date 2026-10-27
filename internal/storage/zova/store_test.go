@@ -181,3 +181,56 @@ func TestOrderingAndConcurrentHandles(t *testing.T) {
 		}
 	}
 }
+
+func TestIncomingReportsTruncationPastCap(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "elephant.zova"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Now().UTC()
+	p := model.Project{ID: "prj_busy", Identity: "example/busy", Name: "busy", TableName: "p_0123456789abcdef0123456789abcdef", CreatedAt: now, UpdatedAt: now}
+	file := "file:prj_busy:busy.go"
+	check := func(wantLen int, wantTruncated bool) {
+		t.Helper()
+		err := s.Transact(context.Background(), func(tx storage.Tx) error {
+			got, truncated, err := tx.Incoming(file)
+			if err != nil {
+				return err
+			}
+			if len(got) != wantLen || truncated != wantTruncated {
+				t.Fatalf("Incoming = %d edges truncated=%v, want %d truncated=%v", len(got), truncated, wantLen, wantTruncated)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := func(from, to int) {
+		t.Helper()
+		err := s.Transact(context.Background(), func(tx storage.Tx) error {
+			for i := from; i < to; i++ {
+				e := model.Entry{ID: fmt.Sprintf("e%05d", i), Kind: model.Fact, Title: "T", Body: "B", Status: "active", CreatedAt: now, UpdatedAt: now}
+				if err := tx.Put(p, e); err != nil {
+					return err
+				}
+				if err := tx.Link(p, model.Relation{From: "entry:" + e.ID, Type: "concerns", To: file}); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = s.Transact(context.Background(), func(tx storage.Tx) error { return tx.CreateProject(p) }); err != nil {
+		t.Fatal(err)
+	}
+	check(0, false)
+	link(0, storage.MaxIncoming)
+	check(storage.MaxIncoming, false)
+	link(storage.MaxIncoming, storage.MaxIncoming+1)
+	check(storage.MaxIncoming, true)
+}
