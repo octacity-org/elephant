@@ -124,6 +124,11 @@ func digest(r app.RecallResult) string {
 		}
 		return f.Path + ": " + strings.Join(titles, "; ")
 	})
+	if len(r.NeedsReview) > 0 {
+		section(&b, "Confirm or close", "", r.NeedsReview, r.Truncated["needs_review"], func(c app.ReviewCandidate) string {
+			return string(c.Kind) + ": " + oneLine(c.Title, briefTitleRunes) + " (" + oneLine(c.Reason, briefTitleRunes) + ")"
+		})
+	}
 	b.WriteString("\nFull detail: recall_project tool or `elephant recall`\n")
 	return b.String()
 }

@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestNormalizeRemoteEquivalentForms(t *testing.T) {
@@ -399,5 +401,35 @@ func TestInspectChangedFilesAreRootRelativeAndIncludeRenameSources(t *testing.T)
 	}
 	if clean.Dirty || len(clean.ChangedFiles) != 0 {
 		t.Fatalf("clean repository reported changes: %+v", clean)
+	}
+}
+
+func TestLastCommittedReportsEachPathsNewestCommit(t *testing.T) {
+	ctx := context.Background()
+	root := newRepository(t)
+	commit := func(date string, paths ...string) {
+		t.Helper()
+		for _, path := range paths {
+			if err := os.WriteFile(filepath.Join(root, path), []byte(date), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Setenv("GIT_AUTHOR_DATE", date)
+		t.Setenv("GIT_COMMITTER_DATE", date)
+		gitOutput(t, root, "add", "-A")
+		gitOutput(t, root, "-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-qm", "c")
+	}
+	commit("2026-03-01T00:00:00Z", "old.go")
+	commit("2026-03-05T00:00:00Z", "a.go", "naïve name.go")
+	commit("2026-03-07T00:00:00Z", "a.go")
+	head := gitOutput(t, root, "rev-parse", "HEAD")
+	since := time.Date(2026, 3, 2, 0, 0, 0, 0, time.UTC)
+	got, err := LastCommitted(ctx, root, head, since, 10)
+	want := map[string]time.Time{"a.go": time.Date(2026, 3, 7, 0, 0, 0, 0, time.UTC), "naïve name.go": time.Date(2026, 3, 5, 0, 0, 0, 0, time.UTC)}
+	if err != nil || !maps.Equal(got, want) {
+		t.Fatalf("got %v, %v; want %v", got, err, want)
+	}
+	if got, err = LastCommitted(ctx, root, head, since, 1); err != nil || len(got) != 1 {
+		t.Fatalf("limit ignored: %v, %v", got, err)
 	}
 }

@@ -25,6 +25,7 @@ type RecallResult struct {
 	Relations        []model.Relation  `json:"relations"`
 	ChangedFiles     []ChangedFile     `json:"changed_files"`
 	Staleness        []Staleness       `json:"staleness"`
+	NeedsReview      []ReviewCandidate `json:"needs_review"`
 	Host             string            `json:"host,omitempty"`
 	Global           []GlobalEntry     `json:"global"`
 	Truncated        map[string]bool   `json:"truncated"`
@@ -121,60 +122,72 @@ func (s *Service) RecallExisting(ctx context.Context, cwd string) (out RecallRes
 	return
 }
 
+func newRecall() RecallResult {
+	return RecallResult{Tasks: []model.Entry{}, Decisions: []model.Entry{}, Facts: []model.Entry{}, Evidence: []EvidenceView{}, RecentCompleted: []model.Entry{}, RecentSuperseded: []model.Entry{}, Relations: []model.Relation{}, ChangedFiles: []ChangedFile{}, Staleness: []Staleness{}, NeedsReview: []ReviewCandidate{}, Global: []GlobalEntry{}, Truncated: map[string]bool{}}
+}
+
+// load reads p's entries with their relations, and the active facts' evidence.
+func (r *RecallResult) load(ctx context.Context, tx storage.Tx, p model.Project, g gitrepo.Metadata, version string) error {
+	for _, group := range []struct {
+		key    string
+		kind   model.Kind
+		status string
+		limit  int
+		dest   *[]model.Entry
+	}{
+		{"active_tasks", model.Task, "active", 50, &r.Tasks}, {"blocked_tasks", model.Task, "blocked", 50, &r.Tasks}, {"open_tasks", model.Task, "open", 50, &r.Tasks},
+		{"decisions", model.Decision, "active", 50, &r.Decisions}, {"facts", model.Fact, "active", 50, &r.Facts},
+		{"recent_completed_tasks", model.Task, "done", 10, &r.RecentCompleted}, {"recent_superseded_decisions", model.Decision, "superseded", 5, &r.RecentSuperseded},
+	} {
+		entries, err := tx.List(p, model.Filter{Kind: group.kind, Status: group.status, TargetVersion: version, Limit: group.limit + 1})
+		if err != nil {
+			return err
+		}
+		if len(entries) > group.limit {
+			r.Truncated[group.key] = true
+			entries = entries[:group.limit]
+		}
+		*group.dest = append(*group.dest, entries...)
+		for _, e := range entries {
+			links, err := tx.Relations(model.EntryNode(p, e.ID))
+			if err != nil {
+				return err
+			}
+			r.Relations = append(r.Relations, links...)
+		}
+	}
+	for _, fact := range r.Facts {
+		stored, err := tx.Evidence(p, fact.ID)
+		if err != nil {
+			return err
+		}
+		for _, evidence := range stored {
+			if len(r.Evidence) >= recallEvidenceLimit {
+				r.Truncated["evidence"] = true
+				break
+			}
+			view, err := verifyEvidence(ctx, g.Root, evidence)
+			if err != nil {
+				return err
+			}
+			r.Evidence = append(r.Evidence, view)
+		}
+		if r.Truncated["evidence"] {
+			break
+		}
+	}
+	return nil
+}
+
 // recallWith fills the pinned global entries only when global is set: a
 // remote source's recall carries none of this Elephant's global memory.
 func (s *Service) recallWith(ctx context.Context, version string, global bool, within func(func(storage.Tx, model.Project, gitrepo.Metadata) error) error) (out RecallResult, err error) {
-	out = RecallResult{Tasks: []model.Entry{}, Decisions: []model.Entry{}, Facts: []model.Entry{}, Evidence: []EvidenceView{}, RecentCompleted: []model.Entry{}, RecentSuperseded: []model.Entry{}, Relations: []model.Relation{}, ChangedFiles: []ChangedFile{}, Staleness: []Staleness{}, Global: []GlobalEntry{}, Truncated: map[string]bool{}}
+	out = newRecall()
 	err = within(func(tx storage.Tx, p model.Project, g gitrepo.Metadata) error {
 		out.Project = p
 		out.Git = g
-		for _, group := range []struct {
-			key    string
-			kind   model.Kind
-			status string
-			limit  int
-			dest   *[]model.Entry
-		}{
-			{"active_tasks", model.Task, "active", 50, &out.Tasks}, {"blocked_tasks", model.Task, "blocked", 50, &out.Tasks}, {"open_tasks", model.Task, "open", 50, &out.Tasks},
-			{"decisions", model.Decision, "active", 50, &out.Decisions}, {"facts", model.Fact, "active", 50, &out.Facts},
-			{"recent_completed_tasks", model.Task, "done", 10, &out.RecentCompleted}, {"recent_superseded_decisions", model.Decision, "superseded", 5, &out.RecentSuperseded},
-		} {
-			entries, err := tx.List(p, model.Filter{Kind: group.kind, Status: group.status, TargetVersion: version, Limit: group.limit + 1})
-			if err != nil {
-				return err
-			}
-			if len(entries) > group.limit {
-				out.Truncated[group.key] = true
-				entries = entries[:group.limit]
-			}
-			*group.dest = append(*group.dest, entries...)
-			for _, e := range entries {
-				links, err := tx.Relations(model.EntryNode(p, e.ID))
-				if err != nil {
-					return err
-				}
-				out.Relations = append(out.Relations, links...)
-			}
-		}
-		for _, fact := range out.Facts {
-			stored, err := tx.Evidence(p, fact.ID)
-			if err != nil {
-				return err
-			}
-			for _, evidence := range stored {
-				if len(out.Evidence) >= recallEvidenceLimit {
-					out.Truncated["evidence"] = true
-					break
-				}
-				view, err := verifyEvidence(ctx, g.Root, evidence)
-				if err != nil {
-					return err
-				}
-				out.Evidence = append(out.Evidence, view)
-			}
-			if out.Truncated["evidence"] {
-				break
-			}
+		if err := out.load(ctx, tx, p, g, version); err != nil {
+			return err
 		}
 		// Checkpoints are local-only: remote source recall must not leak
 		// local session boundaries. Rows are additionally scoped by project
@@ -195,6 +208,9 @@ func (s *Service) recallWith(ctx context.Context, version string, global bool, w
 				return err
 			}
 			if out.Staleness, err = recallStaleness(ctx, p, g, out); err != nil {
+				return err
+			}
+			if err = out.needsReview(ctx, p, g); err != nil {
 				return err
 			}
 		}

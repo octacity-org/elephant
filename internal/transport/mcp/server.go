@@ -101,7 +101,7 @@ func New(service *app.Service, defaultCWD string) *sdk.Server {
 	registerPortable(s, service, cwd)
 	registerSearch(s, service, cwd)
 	registerReview(s, service, cwd)
-	register(s, "recall_project", "Get bounded active project knowledge, unfinished work, recent history, file relations, memory linked to uncommitted changed files, current Git state, and pinned global memory for this host (reported as host). Long bodies are shortened and end in …, or are empty once the size limit is reached (truncated.bodies): read the entry with inspect_entry before relying on it or rewriting its body.", func(ctx context.Context, in recallInput) (app.RecallResult, error) {
+	register(s, "recall_project", "Get bounded active project knowledge, unfinished work, recent history, file relations, memory linked to uncommitted changed files, current Git state, and pinned global memory for this host (reported as host). Long bodies are shortened and end in …, or are empty once the size limit is reached (truncated.bodies): read the entry with inspect_entry before relying on it or rewriting its body. needs_review lists unfinished entries that may be outdated: check each against the repository, then fix it, close it, or confirm it by updating it with only its id.", func(ctx context.Context, in recallInput) (app.RecallResult, error) {
 		return service.Recall(ctx, cwd(in.CWD), in.TargetVersion)
 	})
 	register(s, "project_status", "Resolve project identity and report current Git metadata.", func(ctx context.Context, in scope) (app.Status, error) { return service.Status(ctx, cwd(in.CWD)) })

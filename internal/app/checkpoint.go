@@ -31,9 +31,11 @@ type CheckpointInput struct {
 }
 
 // CheckpointRecord pairs a checkpoint with its outgoing graph relationships.
+// A new checkpoint also reports the entries to confirm or retire.
 type CheckpointRecord struct {
-	Checkpoint model.Checkpoint `json:"checkpoint"`
-	Relations  []model.Relation `json:"relations"`
+	Checkpoint  model.Checkpoint  `json:"checkpoint"`
+	Relations   []model.Relation  `json:"relations"`
+	NeedsReview []ReviewCandidate `json:"needs_review,omitempty"`
 }
 
 func (s *Service) AddCheckpoint(ctx context.Context, cwd string, in CheckpointInput) (out CheckpointRecord, err error) {
@@ -118,7 +120,16 @@ func (s *Service) AddCheckpoint(ctx context.Context, cwd string, in CheckpointIn
 		if len(links) > 100 {
 			return fmt.Errorf("%w: at most 100 outgoing relations per checkpoint", model.ErrInvalidInput)
 		}
-		out = CheckpointRecord{Checkpoint: c, Relations: links}
+		// The end of a session is when an agent knows which entries its work
+		// outdated.
+		review := newRecall()
+		if err = review.load(ctx, tx, p, g, ""); err != nil {
+			return err
+		}
+		if err = review.needsReview(ctx, p, g); err != nil {
+			return err
+		}
+		out = CheckpointRecord{Checkpoint: c, Relations: links, NeedsReview: review.NeedsReview}
 		return nil
 	})
 	return
