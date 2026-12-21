@@ -85,6 +85,14 @@ const (
 	recallStaleFileLimit   = 20
 )
 
+// Recall body bounds, in runes: per project entry, per pinned global entry,
+// and for all bodies of one recall together.
+const (
+	RecallBodyRunes   = 300
+	RecallPinnedRunes = 1000
+	RecallTextRunes   = 12000
+)
+
 func (s *Service) Recall(ctx context.Context, cwd, version string) (out RecallResult, err error) {
 	return s.recallWith(ctx, version, true, func(fn func(storage.Tx, model.Project, gitrepo.Metadata) error) error { return s.within(ctx, cwd, fn) })
 }
@@ -199,10 +207,44 @@ func (s *Service) recallWith(ctx context.Context, version string, global bool, w
 			if truncated {
 				out.Truncated["global"] = true
 			}
+			out.shortenBodies()
 		}
 		return nil
 	})
 	return
+}
+
+// shortenBodies turns the entry bodies into excerpts, most useful entries
+// first. Once the excerpts reach RecallTextRunes the remaining entries keep
+// only their titles. inspect_entry returns a full body. It is not used for a
+// remote source's recall, whose entries inspect_entry cannot read.
+func (r *RecallResult) shortenBodies() {
+	left := RecallTextRunes
+	shorten := func(e *model.Entry, limit int) {
+		runes := []rune(e.Body)
+		if len(runes) > limit {
+			r.Truncated["bodies"] = true
+			runes = append(runes[:limit-1], '…')
+		}
+		if len(runes) > left {
+			r.Truncated["bodies"] = true
+			left, runes = 0, nil
+		}
+		left -= len(runes)
+		e.Body = string(runes)
+	}
+	for i := range r.Global {
+		shorten(&r.Global[i].Entry, RecallPinnedRunes)
+	}
+	groups := [][]model.Entry{r.Tasks, r.Decisions, r.Facts}
+	for _, file := range r.ChangedFiles {
+		groups = append(groups, file.Entries)
+	}
+	for _, group := range append(groups, r.RecentCompleted, r.RecentSuperseded) {
+		for i := range group {
+			shorten(&group[i], RecallBodyRunes)
+		}
+	}
 }
 
 // Pinned reads the pinned global entries without creating anything, for
