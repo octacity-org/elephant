@@ -22,6 +22,7 @@ var (
 	ErrStorage           = errors.New("storage operation failed")
 	ErrSchema            = errors.New("incompatible Elephant schema; explicit migration required")
 	ErrMigration         = errors.New("database format migration failed")
+	ErrOutdated          = errors.New("a newer Elephant upgraded the database; restart this session, or upgrade Elephant if that does not help")
 	ErrDiagnostics       = errors.New("diagnostic checks failed")
 )
 

@@ -107,7 +107,7 @@ func TestRejectFutureSchema(t *testing.T) {
 		t.Fatal(err)
 	}
 	db.Close()
-	if s, err = Open(path); !errors.Is(err, model.ErrSchema) {
+	if s, err = Open(path); !errors.Is(err, model.ErrOutdated) {
 		if s != nil {
 			s.Close()
 		}

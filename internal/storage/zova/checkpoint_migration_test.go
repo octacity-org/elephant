@@ -93,8 +93,7 @@ func TestCheckpointMigrationRollbackLeavesV3Readable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &Store{db: raw}
-	err = s.Transact(context.Background(), func(tx storage.Tx) error {
+	err = transact(context.Background(), raw, func(tx storage.Tx) error {
 		if err := tx.(*transaction).migrateCheckpoints(); err != nil {
 			return err
 		}
@@ -104,7 +103,7 @@ func TestCheckpointMigrationRollbackLeavesV3Readable(t *testing.T) {
 		t.Fatalf("expected the injected failure, got %v", err)
 	}
 	raw.Close()
-	if got := schemaVersion(t, path); got != "3" {
+	if got := storedSchema(t, path); got != "3" {
 		t.Fatalf("failed migration changed the version to %q", got)
 	}
 	opened, err := Open(path)
@@ -112,7 +111,7 @@ func TestCheckpointMigrationRollbackLeavesV3Readable(t *testing.T) {
 		t.Fatalf("rolled-back database no longer opens: %v", err)
 	}
 	opened.Close()
-	if got := schemaVersion(t, path); got != "5" {
+	if got := storedSchema(t, path); got != "5" {
 		t.Fatalf("recovery migration reached %q", got)
 	}
 }

@@ -1,6 +1,7 @@
 package zova
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -24,7 +25,7 @@ func migrateFormat(path string) error {
 	if !needsFormatMigration(path) {
 		return nil
 	}
-	unlock, err := lockDatabase(path, true)
+	unlock, err := lockDatabase(context.Background(), path, true)
 	if err != nil {
 		return err
 	}
@@ -49,6 +50,8 @@ func PendingMigration(path string) (string, error) {
 	case native.FormatMigratable:
 		return fmt.Sprintf("storage format %d is upgraded to the current format, keeping a backup", info.FormatVersion), nil
 	case native.FormatCurrent:
+	case native.FormatUnsupportedFuture:
+		return "", fmt.Errorf("%w (storage format %d)", model.ErrOutdated, info.FormatVersion)
 	default:
 		return "", fmt.Errorf("%w: unsupported storage format %d", model.ErrSchema, info.FormatVersion)
 	}
@@ -57,18 +60,11 @@ func PendingMigration(path string) (string, error) {
 		return "", fmt.Errorf("%w: %w", model.ErrStorage, err)
 	}
 	defer db.Close()
-	rows, err := (&transaction{db: db}).query("SELECT value FROM elephant_meta WHERE key='schema_version'")
-	if err != nil || len(rows) != 1 {
-		return "", model.ErrSchema
+	version, err := (&transaction{db: db}).schemaVersion()
+	if err != nil || version == schemaVersion {
+		return "", err
 	}
-	switch version := value(rows[0][0]); version {
-	case "5":
-		return "", nil
-	case "1", "2", "3", "4":
-		return "schema version " + version + " is upgraded to version 5", nil
-	default:
-		return "", model.ErrSchema
-	}
+	return fmt.Sprintf("schema version %d is upgraded to version %d", version, schemaVersion), nil
 }
 
 func needsFormatMigration(path string) bool {
@@ -77,14 +73,15 @@ func needsFormatMigration(path string) bool {
 	return err == nil && info.Compatibility == native.FormatMigratable
 }
 
-// lockDatabase holds an OS lock on <db>.lock: shared for as long as a Store
-// has the database open, exclusive while a process migrates it. A migration
+// lockDatabase holds an OS lock on <db>.lock: shared while an operation has
+// the database open, exclusive while a process migrates it. A migration
 // therefore never replaces a file another Elephant process has open; an idle
-// connection leaves no journal file, so only the lock shows it. The kernel
+// connection leaves no journal file, so only the lock shows it. Elephant
+// 0.5.0 to 0.6.0 hold the shared lock until they exit. The kernel
 // releases the lock when its holder exits, so a lock is never stale, and the
 // file itself is never removed: removing a lock file lets a second process
 // lock a new file while the first still holds the old one.
-func lockDatabase(path string, exclusive bool) (func(), error) {
+func lockDatabase(ctx context.Context, path string, exclusive bool) (func(), error) {
 	f, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return nil, fmt.Errorf("%w: open database lock: %w", model.ErrStorage, err)
@@ -105,11 +102,16 @@ func lockDatabase(path string, exclusive bool) (func(), error) {
 		if time.Now().After(deadline) {
 			f.Close()
 			if exclusive {
-				return nil, fmt.Errorf("%w: cannot migrate %s while another Elephant process has it open; stop other Elephant processes and retry", model.ErrMigration, path)
+				return nil, fmt.Errorf("%w: cannot migrate %s while another Elephant process has it open; close other agent sessions that use Elephant and retry", model.ErrMigration, path)
 			}
 			return nil, fmt.Errorf("%w: another process is migrating %s", model.ErrMigration, path)
 		}
-		time.Sleep(100 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			f.Close()
+			return nil, ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
 	}
 }
 

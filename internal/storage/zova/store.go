@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -20,14 +21,19 @@ import (
 
 const graph = "elephant"
 
+// schemaVersion is the Elephant schema this build reads and writes.
+const schemaVersion = 5
+
 // busyTimeoutMS lets concurrent Elephant processes wait for each other's
 // locks, including while opening, instead of failing immediately.
 const busyTimeoutMS = 5000
 
+// Store runs each operation on its own connection to the database at path.
+// Between operations it holds neither a lock nor an open file, so an idle MCP
+// server never blocks a newer Elephant from migrating the database.
 type Store struct {
-	mu     sync.Mutex
-	db     *native.DB
-	unlock func()
+	mu   sync.Mutex
+	path string
 }
 type transaction struct{ db *native.DB }
 
@@ -48,23 +54,13 @@ func Open(path string) (*Store, error) {
 	if err := migrateFormat(path); err != nil {
 		return nil, err
 	}
-	unlock, err := lockDatabase(path, false)
-	if err != nil {
-		return nil, err
-	}
-	db, err := native.OpenWithOptions(path, native.OpenOptions{BusyTimeoutMS: busyTimeoutMS})
-	if err != nil {
-		unlock()
-		return nil, fmt.Errorf("%w: %w", model.ErrStorage, err)
-	}
-	s := &Store{db: db, unlock: unlock}
-	err = db.SetBusyTimeout(busyTimeoutMS)
-	if err == nil {
-		err = s.Transact(context.Background(), func(tx storage.Tx) error {
+	s := &Store{path: path}
+	err := s.connect(context.Background(), func(db *native.DB) error {
+		return transact(context.Background(), db, func(tx storage.Tx) error {
 			t := tx.(*transaction)
-			rows, err := t.query("SELECT value FROM elephant_meta WHERE key='schema_version'")
-			if err != nil || len(rows) != 1 || (value(rows[0][0]) != "1" && value(rows[0][0]) != "2" && value(rows[0][0]) != "3" && value(rows[0][0]) != "4" && value(rows[0][0]) != "5") {
-				return model.ErrSchema
+			version, err := t.schemaVersion()
+			if err != nil {
+				return err
 			}
 			has, err := db.HasGraph(graph)
 			if err != nil {
@@ -73,13 +69,13 @@ func Open(path string) (*Store, error) {
 			if !has {
 				return model.ErrSchema
 			}
-			switch value(rows[0][0]) {
-			case "1":
+			switch version {
+			case 1:
 				if err := t.migrate(); err != nil {
 					return err
 				}
 				return t.migrateCheckpointKeys()
-			case "2":
+			case 2:
 				if err := t.migrateEvidence(); err != nil {
 					return err
 				}
@@ -87,23 +83,65 @@ func Open(path string) (*Store, error) {
 					return err
 				}
 				return t.migrateCheckpointKeys()
-			case "3":
+			case 3:
 				if err := t.migrateCheckpoints(); err != nil {
 					return err
 				}
 				return t.migrateCheckpointKeys()
-			case "4":
+			case 4:
 				return t.migrateCheckpointKeys()
 			}
 			return nil
 		})
-	}
+	})
 	if err != nil {
-		db.Close()
-		unlock()
 		return nil, err
 	}
 	return s, nil
+}
+
+// connect runs fn on a new connection, holding the shared database lock until
+// the connection is closed.
+func (s *Store) connect(ctx context.Context, fn func(*native.DB) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	unlock, err := lockDatabase(ctx, s.path, false)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	db, err := native.OpenWithOptions(s.path, native.OpenOptions{BusyTimeoutMS: busyTimeoutMS})
+	if err != nil {
+		if info, probeErr := native.ProbeFormat(s.path); probeErr == nil && info.Compatibility == native.FormatUnsupportedFuture {
+			return fmt.Errorf("%w (storage format %d)", model.ErrOutdated, info.FormatVersion)
+		}
+		return fmt.Errorf("%w: %w", model.ErrStorage, err)
+	}
+	defer db.Close()
+	if err = db.SetBusyTimeout(busyTimeoutMS); err != nil {
+		return fmt.Errorf("%w: %w", model.ErrStorage, err)
+	}
+	return fn(db)
+}
+
+// schemaVersion reads the Elephant schema version and rejects versions this
+// build does not know.
+func (t *transaction) schemaVersion() (int, error) {
+	rows, err := t.query("SELECT value FROM elephant_meta WHERE key='schema_version'")
+	if err != nil || len(rows) != 1 {
+		return 0, model.ErrSchema
+	}
+	version, err := strconv.Atoi(value(rows[0][0]))
+	if err != nil || version < 1 {
+		return 0, model.ErrSchema
+	}
+	if version > schemaVersion {
+		return 0, fmt.Errorf("%w (schema version %d)", model.ErrOutdated, version)
+	}
+	return version, nil
 }
 
 // create builds a new database under a staging name and publishes it at path
@@ -119,7 +157,7 @@ func create(path string) error {
 	}
 	err = os.Chmod(staging, 0600)
 	if err == nil {
-		err = (&Store{db: db}).Transact(context.Background(), func(tx storage.Tx) error {
+		err = transact(context.Background(), db, func(tx storage.Tx) error {
 			t := tx.(*transaction)
 			if err := db.Exec(`CREATE TABLE elephant_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
 CREATE TABLE projects(id TEXT PRIMARY KEY,identity TEXT NOT NULL UNIQUE,name TEXT NOT NULL,remote TEXT NOT NULL,table_name TEXT NOT NULL UNIQUE,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
@@ -155,42 +193,50 @@ INSERT INTO elephant_meta VALUES('schema_version','1');`); err != nil {
 	return os.Rename(staging, path)
 }
 
+// Close waits for a running operation. An idle store holds nothing to release.
 func (s *Store) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	err := s.db.Close()
-	s.unlock()
-	s.unlock = func() {}
-	return err
-}
-
-// Backup creates a storage-safe consistent snapshot at dest while the database
-// remains open.
-func (s *Store) Backup(dest string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := s.db.BackupTo(dest); err != nil {
-		return fmt.Errorf("%w: %w", model.ErrStorage, err)
-	}
 	return nil
 }
+
+// Backup creates a storage-safe consistent snapshot at dest while other
+// processes may use the database.
+func (s *Store) Backup(dest string) error {
+	return s.connect(context.Background(), func(db *native.DB) error {
+		if err := db.BackupTo(dest); err != nil {
+			return fmt.Errorf("%w: %w", model.ErrStorage, err)
+		}
+		return nil
+	})
+}
+
+// Transact runs fn in one transaction. Each call checks the schema version
+// again, because a newer Elephant may have migrated the database since the
+// last one.
 func (s *Store) Transact(ctx context.Context, fn func(storage.Tx) error) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := s.db.BeginImmediate(); err != nil {
+	return s.connect(ctx, func(db *native.DB) error {
+		return transact(ctx, db, func(tx storage.Tx) error {
+			if _, err := tx.(*transaction).schemaVersion(); err != nil {
+				return err
+			}
+			return fn(tx)
+		})
+	})
+}
+
+func transact(ctx context.Context, db *native.DB, fn func(storage.Tx) error) error {
+	if err := db.BeginImmediate(); err != nil {
 		return fmt.Errorf("%w: %w", model.ErrStorage, err)
 	}
-	defer s.db.Rollback()
-	if err := fn(&transaction{db: s.db}); err != nil {
+	defer db.Rollback()
+	if err := fn(&transaction{db: db}); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := s.db.Commit(); err != nil {
+	if err := db.Commit(); err != nil {
 		return fmt.Errorf("%w: %w", model.ErrStorage, err)
 	}
 	return nil
