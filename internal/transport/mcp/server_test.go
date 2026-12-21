@@ -72,6 +72,10 @@ func TestMCPToolsValidationAndContinuity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Clients load every definition into the agent's context.
+	if data, err := json.Marshal(tools.Tools); err != nil || len(data) > 32_000 {
+		t.Errorf("tool definitions take %d bytes, want at most 32000 (%v)", len(data), err)
+	}
 	assertToolSet(t, tools, []string{
 		"recall_project", "project_status", "inspect_entry",
 		"add_fact", "update_fact", "list_facts", "retire_fact",
