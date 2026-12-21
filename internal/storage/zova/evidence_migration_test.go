@@ -49,16 +49,15 @@ CREATE INDEX ` + table + `_kind_status ON ` + table + `(kind,status,updated_at D
 	}
 }
 
-func schemaVersion(t *testing.T, path string) string {
+func storedSchema(t *testing.T, path string) string {
 	t.Helper()
 	db, err := native.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	s := &Store{db: db}
 	var version string
-	if err = s.Transact(context.Background(), func(tx storage.Tx) error {
+	if err = transact(context.Background(), db, func(tx storage.Tx) error {
 		rows, err := tx.(*transaction).query("SELECT value FROM elephant_meta WHERE key='schema_version'")
 		if err != nil || len(rows) != 1 {
 			return err
@@ -109,7 +108,7 @@ func TestSchemaTwoEvidenceMigration(t *testing.T) {
 			t.Fatalf("attempt %d: %v", attempt, err)
 		}
 	}
-	if got := schemaVersion(t, path); got != "5" {
+	if got := storedSchema(t, path); got != "5" {
 		t.Fatalf("version=%q", got)
 	}
 }
@@ -123,8 +122,7 @@ func TestEvidenceMigrationRollbackLeavesV2Readable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &Store{db: raw}
-	err = s.Transact(context.Background(), func(tx storage.Tx) error {
+	err = transact(context.Background(), raw, func(tx storage.Tx) error {
 		if err := tx.(*transaction).createEvidenceTable("p_0123456789abcdef0123456789abcdef"); err != nil {
 			return err
 		}
@@ -134,7 +132,7 @@ func TestEvidenceMigrationRollbackLeavesV2Readable(t *testing.T) {
 		t.Fatalf("expected the injected failure, got %v", err)
 	}
 	raw.Close()
-	if got := schemaVersion(t, path); got != "2" {
+	if got := storedSchema(t, path); got != "2" {
 		t.Fatalf("failed migration changed the version to %q", got)
 	}
 	// The rolled-back database still opens and migrates cleanly.
@@ -143,7 +141,7 @@ func TestEvidenceMigrationRollbackLeavesV2Readable(t *testing.T) {
 		t.Fatalf("rolled-back database no longer opens: %v", err)
 	}
 	opened.Close()
-	if got := schemaVersion(t, path); got != "5" {
+	if got := storedSchema(t, path); got != "5" {
 		t.Fatalf("recovery migration reached %q", got)
 	}
 }

@@ -207,7 +207,7 @@ func TestConcurrentOpensWaitForBusyDatabase(t *testing.T) {
 // file looks, a waiter takes it only after the holder releases it.
 func TestMigrationLockIsNotTakenFromALiveHolder(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "elephant.zova")
-	unlock, err := lockDatabase(path, true)
+	unlock, err := lockDatabase(context.Background(), path, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +220,7 @@ func TestMigrationLockIsNotTakenFromALiveHolder(t *testing.T) {
 	}
 	acquired := make(chan func(), 1)
 	go func() {
-		next, err := lockDatabase(path, true)
+		next, err := lockDatabase(context.Background(), path, true)
 		if err != nil {
 			t.Error(err)
 			next = func() {}
@@ -243,17 +243,18 @@ func TestMigrationLockIsNotTakenFromALiveHolder(t *testing.T) {
 	}
 }
 
-// An open store keeps its database from being replaced. An idle connection
-// leaves no journal file, so without a lock a migration would replace the
-// file under the store and the store's later writes would be lost.
-func TestMigrationWaitsForOpenStores(t *testing.T) {
+// A migration replaces the database file, so it must wait for every process
+// that has the file open: an older Elephant holds the lock until it exits,
+// this one while it runs an operation.
+func TestMigrationWaitsForOpenDatabase(t *testing.T) {
 	wait := migrationLockWait
 	migrationLockWait = 300 * time.Millisecond
 	t.Cleanup(func() { migrationLockWait = wait })
+	ctx := context.Background()
 	path, original := copyFormat11(t)
 
 	// Another process has the older database open.
-	other, err := lockDatabase(path, false)
+	other, err := lockDatabase(ctx, path, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -269,27 +270,80 @@ func TestMigrationWaitsForOpenStores(t *testing.T) {
 	}
 	other()
 
-	// A store keeps the database open until Close, so a migration waits
-	// for it.
 	s, err := Open(path)
 	if err != nil {
 		t.Fatalf("Open after the other process closed: %v", err)
 	}
-	if unlock, err := lockDatabase(path, true); !errors.Is(err, model.ErrMigration) {
+	defer s.Close()
+	err = s.Transact(ctx, func(storage.Tx) error {
+		unlock, err := lockDatabase(ctx, path, true)
 		if err == nil {
 			unlock()
 		}
-		s.Close()
-		t.Fatalf("migration lock while a store is open = %v, want refused", err)
-	}
-	if err := s.Close(); err != nil {
+		if !errors.Is(err, model.ErrMigration) {
+			t.Errorf("migration lock during an operation = %v, want refused", err)
+		}
+		return nil
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
-	unlock, err := lockDatabase(path, true)
+	// An idle server must not block the migration of a newer Elephant.
+	unlock, err := lockDatabase(ctx, path, true)
 	if err != nil {
-		t.Fatalf("migration lock after the store closed: %v", err)
+		t.Fatalf("migration lock while a store is idle: %v", err)
 	}
 	unlock()
+}
+
+// A long-running server keeps working on the database another process put at
+// its path, and says to restart once a newer Elephant upgraded it.
+func TestIdleStoreFollowsReplacedDatabase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "elephant.zova")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	replacement := filepath.Join(t.TempDir(), "elephant.zova")
+	other, err := Open(replacement)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := storeIdentity(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other.Close()
+	if err = os.Rename(replacement, path); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := storeIdentity(s); err != nil || got != want {
+		t.Fatalf("identity after replacement = %q, %v; want %q", got, err, want)
+	}
+
+	for _, change := range []string{
+		"UPDATE elephant_meta SET value='6' WHERE key='schema_version'",
+		"UPDATE _zova_meta SET value='9999' WHERE key='format_version'",
+	} {
+		db, err := native.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = db.Exec(change); err != nil {
+			t.Fatal(err)
+		}
+		db.Close()
+		if _, err = storeIdentity(s); !errors.Is(err, model.ErrOutdated) {
+			t.Fatalf("operation after %q = %v, want ErrOutdated", change, err)
+		}
+		if _, err = PendingMigration(path); !errors.Is(err, model.ErrOutdated) {
+			t.Fatalf("PendingMigration after %q = %v, want ErrOutdated", change, err)
+		}
+	}
+	if err = s.Backup(filepath.Join(t.TempDir(), "backup.zova")); !errors.Is(err, model.ErrOutdated) {
+		t.Fatalf("backup = %v, want ErrOutdated", err)
+	}
 }
 
 // PendingMigration reports what Open would migrate without changing the file.
