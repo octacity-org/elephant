@@ -11,7 +11,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
+	"time"
 )
 
 // ErrNotGitRepository reports that the requested working directory is not a
@@ -333,6 +335,33 @@ func ChangedBetween(ctx context.Context, root, from, to string) ([]string, error
 		}
 	}
 	sort.Strings(paths)
+	return paths, nil
+}
+
+// LastCommitted reports when each root-relative path was last changed by a
+// commit reachable from head and made after since, reading at most limit
+// commits. It uses author dates, which a rebase keeps.
+func LastCommitted(ctx context.Context, root, head string, since time.Time, limit int) (map[string]time.Time, error) {
+	out, err := runGitBytes(ctx, root, "log", "--name-only", "-z", "--no-renames", "--no-ext-diff", "--no-show-signature", "--format=%x01%at", "--since="+since.UTC().Format(time.RFC3339), "--max-count="+strconv.Itoa(limit), head, "--")
+	if err != nil {
+		return nil, err
+	}
+	paths := map[string]time.Time{}
+	var at time.Time
+	for field := range strings.SplitSeq(string(out), "\x00") {
+		if stamp, ok := strings.CutPrefix(field, "\x01"); ok {
+			seconds, err := strconv.ParseInt(stamp, 10, 64)
+			if err != nil {
+				return nil, fmt.Errorf("git log: unexpected output %q", field)
+			}
+			at = time.Unix(seconds, 0).UTC()
+			continue
+		}
+		// Git separates a commit's header from its first path with a newline.
+		if path := strings.TrimPrefix(field, "\n"); path != "" && at.After(paths[path]) {
+			paths[path] = at
+		}
+	}
 	return paths, nil
 }
 

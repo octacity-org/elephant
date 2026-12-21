@@ -95,6 +95,8 @@ reports unchanged, changed, missing, or unavailable and never retires a fact.
 'remote send --evidence' carries a local evidence row with the sent fact;
 the receiver re-verifies it against its own checkout on recall.
 recall shortens long bodies; inspect ID prints one in full.
+needs_review in recall and checkpoint output lists unfinished entries that
+may be outdated; update KIND ID without other flags confirms one.
 recall includes the latest checkpoint before older project context, and
 changed_files lists uncommitted files that have linked entries.
 recall --brief prints a short text digest for session-start hooks. It never

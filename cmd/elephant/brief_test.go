@@ -117,6 +117,7 @@ func TestRecallBriefDigest(t *testing.T) {
 	}
 	add(model.Task, "Open task")
 	add(model.Fact, "Linked fact", "a.go")
+	add(model.Decision, "Outdated decision", "removed.go")
 	for i := range 11 {
 		add(model.Fact, fmt.Sprint("Fact ", i))
 	}
@@ -145,10 +146,11 @@ func TestRecallBriefDigest(t *testing.T) {
 			"  Next: Review the diff\n" +
 			"  Next: Open a PR\n\n",
 		"Tasks (2):\n  - [blocked] Blocked task\n  - [open] Open task\n",
-		"Decisions (1):\n  - Use Zova\n",
+		"Decisions (2):\n  - Outdated decision\n  - Use Zova\n",
+		"Confirm or close (1):\n  - decision: Outdated decision (linked file removed.go no longer exists)\n",
 		"Facts (13):\n",
 		"  +3 more\n",
-		"Changed files with linked memory (1):\n  - a.go: Linked fact\n\n",
+		"Changed files with linked memory (1):\n  - a.go: Linked fact\n",
 		"Full detail: recall_project tool or `elephant recall`\n",
 	} {
 		if !strings.Contains(got, want) {
@@ -158,7 +160,7 @@ func TestRecallBriefDigest(t *testing.T) {
 	if strings.Contains(got, "body text") || strings.Contains(got, strings.Repeat("x", 120)) {
 		t.Fatalf("digest shows bodies or full long titles:\n%s", got)
 	}
-	if strings.Count(got, "\n  - ") != 2+1+10+1 {
+	if strings.Count(got, "\n  - ") != 2+2+10+1+1 {
 		t.Fatalf("list caps not applied:\n%s", got)
 	}
 }
