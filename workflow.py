@@ -24,11 +24,6 @@ from omniship.plugins.github import (
     GitHubWorkflowDispatch,
 )
 from omniship.plugins.go import Go, GoToolchain
-from omniship.plugins.zig import ZigToolchain
-
-ZOVA_VERSION = "v1.3.0"
-ZOVA_COMMIT = "a30581ef7070ebc335fed06bbc46ea94a8326c5f"
-ZOVA_DIR = ".deps/zova"
 
 # One entry per release target, built natively on its own runner.
 TARGETS = {
@@ -36,7 +31,6 @@ TARGETS = {
         "runner": GitHubRunner.UBUNTU_24_04_ARM,
         "goos": "linux",
         "goarch": "arm64",
-        "zig_target": "aarch64-linux-gnu",
         "binary": "elephant",
         "test_timeout": "5m",
     },
@@ -44,7 +38,6 @@ TARGETS = {
         "runner": GitHubRunner.UBUNTU_24_04,
         "goos": "linux",
         "goarch": "amd64",
-        "zig_target": "x86_64-linux-gnu",
         "binary": "elephant",
         "test_timeout": "5m",
     },
@@ -52,7 +45,6 @@ TARGETS = {
         "runner": GitHubRunner.WINDOWS_2022,
         "goos": "windows",
         "goarch": "amd64",
-        "zig_target": "x86_64-windows-gnu",
         "binary": "elephant.exe",
         # internal/app alone takes 4-5 minutes on these runners.
         "test_timeout": "10m",
@@ -61,7 +53,6 @@ TARGETS = {
         "runner": GitHubRunner.MACOS_15,
         "goos": "darwin",
         "goarch": "arm64",
-        "zig_target": "aarch64-macos.14.0",
         "binary": "elephant",
         "test_timeout": "5m",
     },
@@ -99,8 +90,6 @@ SETUP_PYTHON = GitHubActionStep(
 )
 NATIVE_REQUIREMENTS = [
     GoToolchain(version_file="go.mod", cache=True),
-    ZigToolchain(version="0.17.0"),
-    github.checkout(repository="ata-sesli/zova", ref=ZOVA_COMMIT, path=ZOVA_DIR),
 ]
 
 
@@ -174,41 +163,20 @@ def release_tag(ctx):
 
 
 def prepare_native(ctx, target):
-    """Check the toolchain and dependencies, then build the Zova C ABI and
-    point CGO at it for every later command of this task."""
+    """Check the toolchain and dependencies and set the CGO environment for
+    every later command of this task. The Zova Go module ships its native
+    library for each target."""
     if run(ctx, "go", "env", "GOOS") != target["goos"]:
         ctx.fail(f"GOOS is not {target['goos']}")
     if run(ctx, "go", "env", "GOARCH") != target["goarch"]:
         ctx.fail(f"GOARCH is not {target['goarch']}")
-    zova = run(
-        ctx, "go", "list", "-m", "-f", "{{.Version}}",
-        "github.com/ata-sesli/zova/bindings/go",
-    )
-    if zova != ZOVA_VERSION:
-        ctx.fail(f"Zova Go binding is {zova}, expected {ZOVA_VERSION}")
     Go(ctx).mod_download()
     run(ctx, "go", "mod", "verify")
 
-    # Include Zig runtime for external CGO linkers.
-    run(ctx, python(ctx), "scripts/prepare_zova.py", f"{ZOVA_DIR}/build.zig")
-    zova_dir = ctx.workspace / ZOVA_DIR
-    run(
-        ctx, "zig", "build", "c-abi", "-Doptimize=ReleaseSafe",
-        f"-Dtarget={target['zig_target']}", cwd=zova_dir,
-    )
-    if target["goos"] == "darwin":
-        run(ctx, "sh", "scripts/repack-darwin-c-abi.sh", cwd=zova_dir)
     if target["goos"] == "windows":
+        # Zova's Windows library uses the MinGW ABI.
         ctx.env["CC"] = "gcc"
         run(ctx, "gcc", "--version")
-    # A forward-slash Windows path, as `pwd -W` prints it.
-    root = zova_dir.as_posix()
-    ctx.env["CGO_CFLAGS"] = f"-I{root}/include"
-    ldflags = f"-L{root}/zig-out/lib"
-    if target["goos"] == "windows":
-        # Zova's Zig runtime calls NT APIs; MinGW does not link NTDLL by default.
-        ldflags += " -lntdll"
-    ctx.env["CGO_LDFLAGS"] = ldflags
     if target["goos"] == "darwin":
         ctx.env["MACOSX_DEPLOYMENT_TARGET"] = "14.0"
 
@@ -226,12 +194,11 @@ def build_executable(ctx, target, version):
     return binary
 
 
-# Python task: the Zova C ABI and the CGO flags pointing at it must exist in
-# the same job as the Go commands. Steps cannot carry environment variables
-# from one step to the next, and the paths are only known at run time.
+# Python task: the CGO environment must be set in the same job as the Go
+# commands. Steps cannot carry environment variables from one step to the next.
 #
 # On a tag run the tested executable and its license notices are forwarded to
-# Build, which packages them without rebuilding Zova or Elephant.
+# Build, which packages them without rebuilding Elephant.
 @pipeline.check
 def check(stage):
     @stage.task(
@@ -270,7 +237,6 @@ def check(stage):
         run(ctx, "go", "mod", "vendor", "-o", ".deps/notices")
         goroot = Path(run(ctx, "go", "env", "GOROOT"))
         shutil.copyfile(goroot / "LICENSE", notices / "Go-LICENSE")
-        shutil.copyfile(ctx.workspace / ZOVA_DIR / "LICENSE", notices / "Zova-LICENSE")
         # Distinct names, so the single Build job receives all four targets.
         ctx.artifacts.add(binary, name=f"executable-{name}")
         ctx.artifacts.add(notices, name=f"notices-{name}")
