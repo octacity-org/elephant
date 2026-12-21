@@ -227,7 +227,10 @@ def check(stage):
         go = Go(ctx)
         # Includes real MCP stdio processes.
         go.test(verbose=True, timeout=target["test_timeout"])
-        go.test(race=True, timeout=target["test_timeout"])
+        # The race run takes far longer on Windows, and the code it checks is
+        # the same on every platform.
+        if target["goos"] != "windows":
+            go.test(race=True, timeout=target["test_timeout"])
         go.vet()
         binary = build_executable(ctx, target, version)
         if tag is None:
