@@ -29,6 +29,22 @@ type Checkpoint struct {
 	UpdatedAt   time.Time `json:"updated_at"`
 }
 
+// CheckpointMatch is a checkpoint found by text search, shortened to its
+// summary and the passages that matched.
+type CheckpointMatch struct {
+	ID        string           `json:"id"`
+	CreatedAt time.Time        `json:"created_at"`
+	EndCommit *string          `json:"end_commit"`
+	Summary   string           `json:"summary"`
+	Matches   []CheckpointText `json:"matches,omitempty"`
+}
+
+// CheckpointText quotes one checkpoint field, such as failures.
+type CheckpointText struct {
+	Field string `json:"field"`
+	Text  string `json:"text"`
+}
+
 func (c Checkpoint) Validate() error {
 	if strings.TrimSpace(c.Summary) == "" || len(c.Summary) > 2000 || strings.ContainsRune(c.Summary, 0) {
 		return fmt.Errorf("%w: summary (1-2000 bytes) required", ErrInvalidInput)

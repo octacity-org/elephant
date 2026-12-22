@@ -8,9 +8,11 @@ import (
 )
 
 // SearchQuery filters deterministic text retrieval. Query is split by
-// SearchTerms, and an entry matches when every term appears in its title or
-// body. Empty Query matches all entries when other filters are set; results sort newest first with ID
-// tie-break and are bounded by Limit. Commit-range and file filters are not
+// SearchTerms. Entries where every term appears in the title or body, or is
+// the name of a tag, come first; then close matches, best first: entries with
+// other forms of the words, or only some of them. Empty Query matches all
+// entries when other filters are set, newest first with ID tie-break. Results
+// are bounded by Limit. Commit-range and file filters are not
 // part of the store contract: Git ancestry and graph relations live outside
 // SQL, so the application layer applies them before pagination.
 type SearchQuery struct {
@@ -30,7 +32,7 @@ type SearchQuery struct {
 const MaxSearchTerms = 16
 
 // SearchTerms splits a query into terms on whitespace. Text inside double
-// quotes is one term, so a quoted phrase must appear as written; a quote
+// quotes is one term, so its words must appear together in order; a quote
 // left open runs to the end of the query. Empty terms are dropped.
 func SearchTerms(query string) ([]string, error) {
 	var terms []string

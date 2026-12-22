@@ -95,7 +95,7 @@ Codex uses `$CODEX_HOME/config.toml`, defaulting to `~/.codex/config.toml`, and 
 
 Setup edits only Elephant's own entry and preserves every other setting. It is idempotent: running it again with the same command and actor writes nothing. Pass `--actor ID` to choose the identity, or `--config FILE` to write a specific configuration file. Unsupported agents are not modified; the command prints a copy-ready example instead.
 
-### Session-start hook
+### Session-start hook and file hook
 
 `--hooks` also installs a hook that runs `elephant recall --brief` when a session starts, so the agent begins with a short digest of the project's memory instead of having to call `recall_project` first:
 
@@ -110,7 +110,9 @@ The hook is opt-in: plain `setup` never installs one. It is safe to install glob
 - Codex: the hook goes into the same `config.toml` as the MCP entry, as a `[[hooks.SessionStart]]` table appended after any existing groups, so groups you already trusted keep their position. Codex 0.124.0 or later reads these hooks, and since 0.129.0 a new or changed hook runs only after you review and trust it in `/hooks`; setup does not trust it for you.
 - OpenCode has no comparable hook, so `--hooks` is rejected for it.
 
-Setup manages only the hook's command: running it again updates the command when the executable or database moved, and leaves a matcher or timeout you edited alone. To remove the hook, delete Elephant's group from the file.
+For Claude Code, `--hooks` installs a second hook that runs `elephant file-hook` after the agent reads, edits or writes a file (`hooks.PostToolUse`, matcher `Read|Edit|Write`). If the file has linked entries (`--file`), the agent sees the titles and IDs of the unfinished ones, newest first and at most 5. It sees them once per file and session, and a subagent once in its own context. Files without memory add nothing. To know what was shown, the hook keeps empty marker files in `elephant/file-hook` under the user's cache directory and removes sessions older than a week. Codex has no tool for reading files that a hook could follow, so it gets only the session-start hook.
+
+Setup manages only its own hooks: running it again updates them when the executable or database moved, and leaves other hooks alone. In Claude Code this also restores a matcher or timeout you edited on Elephant's own hooks; in Codex it changes only the command. An installation from before the file hook gets it by running setup with `--hooks` again. To remove a hook, delete Elephant's group from the file.
 
 `doctor` reports whether the installation is usable:
 
@@ -119,7 +121,7 @@ elephant doctor
 elephant doctor --json
 ```
 
-The checks cover the executable path and version, database accessibility and schema compatibility, Git availability, which agents have Elephant registered and whether each registration still launches this executable with this database, the actor each registration records (or, with no registration, `ELEPHANT_ACTOR_ID` in the shell), installed session-start hooks and whether each still runs this executable with this database, and configured ASH remotes. Each finding is `ok`, `warning`, or `error`: a missing database, a pending migration, an unconfigured agent, a stale registration, a stale hook, an unset actor, and absent remotes are warnings, while an incompatible schema, an unreadable database, or a missing Git is an error. Errors exit nonzero; warnings exit zero. `--json` prints the same checks as a structured object with a top-level `status`. Doctor never changes the database: when a storage format or schema migration is pending, it reports the migration instead of opening the database, and Elephant runs it the next time it opens the database.
+The checks cover the executable path and version, database accessibility and schema compatibility, Git availability, which agents have Elephant registered and whether each registration still launches this executable with this database, the actor each registration records (or, with no registration, `ELEPHANT_ACTOR_ID` in the shell), installed hooks and whether each still runs this executable with this database, and configured ASH remotes. Each finding is `ok`, `warning`, or `error`: a missing database, a pending migration, an unconfigured agent, a stale registration, a stale hook, an unset actor, and absent remotes are warnings, while an incompatible schema, an unreadable database, or a missing Git is an error. Errors exit nonzero; warnings exit zero. `--json` prints the same checks as a structured object with a top-level `status`. Doctor never changes the database: when a storage format or schema migration is pending, it reports the migration instead of opening the database, and Elephant runs it the next time it opens the database.
 
 Tests for both commands point `HOME`, `CODEX_HOME`, and `XDG_CONFIG_HOME` at temporary directories, so they never read or write a developer's real agent configuration.
 
@@ -221,6 +223,10 @@ Recall shows the unfinished global entries tagged `pinned` in a `global` section
 
 A global fact can be true on one machine only, such as a path to a disk that only one machine has. Tag it `host:NAME` to limit it to that machine: recall then shows it only where the current host name is `NAME`, while entries without a `host:` tag show everywhere and an entry may name several hosts. The current host name is `ELEPHANT_HOST` when set, otherwise the operating system's host name, lowercased with characters a tag cannot hold replaced by `-`; recall reports it as `host`. Search does not filter by host, so another machine's entries can still be found and edited.
 
+### Similar entries
+
+Adding an entry returns `similar`: up to 3 existing entries of the same project, or of global memory for a global entry, whose title and body share the most distinctive words with the new one. Link one that belongs together (`update KIND ID --relation TYPE:ENTRY_ID`), and keep only one of two that say the same. Superseded, retired and cancelled entries and those the new entry already links to are left out. The suggestions compare words, not meaning, so some will be unrelated.
+
 ## Deterministic search
 
 ```sh
@@ -229,9 +235,21 @@ elephant related ENTRY_ID --direction both --edge implements --depth 1
 elephant history path/to/file.go --limit 20
 ```
 
-The query is split into words, and an entry matches when every word appears in its title or body, in any order. Each word is a case-insensitive substring match, so `node_key_for_id HANDLES` finds an entry with the function name in the title and the edge type in the body. Put a phrase in double quotes to require those words together as written, as in `elephant search '"edge type" HANDLES'`. A query may contain at most 16 terms.
+The query is split into words, and results come in two groups:
 
-Search is project-scoped (use `--remote SRC` for a received table), composes kind/status/actor/version/file/time filters across CLI and MCP, and returns stable ordering with match metadata. Commit filters form an inclusive Git commit range resolved against the local repository: `--commit-start`/`--commit-end` bound it and `--commit C` selects entries active at a single commit, matching entries whose recorded `start_commit`/`end_commit` interval intersects the range; a bound that does not resolve to a commit fails the query instead of degrading to an equality match, and the start bound must be equal to or an ancestor of the end bound (reversed or divergent endpoints are rejected with a clear error). Graph traversal is bounded (direction, edge, depth 1–3, limit 1–50) and never crosses project or remote ownership. MCP adds `search_entries`, `related_entries`, and `file_history`.
+1. Entries that contain every word, in any order. A word matches as a case-insensitive part of the title or body, so `0.12` finds `v0.12.x`, or as the full name of a tag.
+2. Close matches, best first: entries with another form of a word (`migration` finds `migrating`; English only) or with only some of the words. Rare words count more than common ones, and a title or tag counts more than the body. Entries scoring less than half as well as the best match are left out. Results that lack a query word as typed list `partial` in `match`.
+
+Put words in double quotes to keep them together and in order, as in `elephant search '"edge type" HANDLES'`. A query may contain at most 16 terms. To require a tag, use `--tag` (`tags` in MCP).
+
+The ranking uses SQLite's full-text search on a temporary index built for each search, so the database stores no search index.
+
+The result is an object with two lists:
+
+- `entries`: each with its tags, `match`, and `links`, the entries it is linked to (at most 10, replacements first). A link with type `supersedes` and direction `incoming` names the decision that replaced this one.
+- `checkpoints`: up to 5 matching checkpoints, best first, because checkpoints record commands and failures that no entry holds. Each is shortened to its summary and the passages that matched, with the field they come from, such as `failures`. They appear only on the first page of a query without filters, since checkpoints have no kind, status or tags; `limit` counts entries only.
+
+Search is project-scoped (use `--remote SRC` for a received table), composes kind/status/actor/version/file/time filters across CLI and MCP, and returns stable ordering with match metadata (without a query, newest first). Commit filters form an inclusive Git commit range resolved against the local repository: `--commit-start`/`--commit-end` bound it and `--commit C` selects entries active at a single commit, matching entries whose recorded `start_commit`/`end_commit` interval intersects the range; a bound that does not resolve to a commit fails the query instead of degrading to an equality match, and the start bound must be equal to or an ancestor of the end bound (reversed or divergent endpoints are rejected with a clear error). Graph traversal is bounded (direction, edge, depth 1–3, limit 1–50) and never crosses project or remote ownership. MCP adds `search_entries`, `related_entries`, and `file_history`.
 
 ## Model and lifecycle
 

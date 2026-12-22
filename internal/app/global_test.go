@@ -30,7 +30,7 @@ func TestGlobalMemorySharedAcrossProjects(t *testing.T) {
 	if err != nil || empty.Global == nil || len(empty.Global) != 0 {
 		t.Fatalf("empty global: %#v %v", empty.Global, err)
 	}
-	if found, err := s.Search(ctx, b, app.SearchFilters{Global: true}); err != nil || len(found) != 0 {
+	if found, err := entriesOf(s.Search(ctx, b, app.SearchFilters{Global: true})); err != nil || len(found) != 0 {
 		t.Fatalf("empty global search: %v %v", found, err)
 	}
 
@@ -66,14 +66,14 @@ func TestGlobalMemorySharedAcrossProjects(t *testing.T) {
 	}
 
 	// Search reaches global entries only with global set.
-	if found, err := s.Search(ctx, b, app.SearchFilters{Query: "disk"}); err != nil || len(found) != 0 {
+	if found, err := entriesOf(s.Search(ctx, b, app.SearchFilters{Query: "disk"})); err != nil || len(found) != 0 {
 		t.Fatalf("project search found global: %v %v", found, err)
 	}
-	all, err := s.Search(ctx, b, app.SearchFilters{Global: true})
+	all, err := entriesOf(s.Search(ctx, b, app.SearchFilters{Global: true}))
 	if err != nil || len(all) != 2 {
 		t.Fatalf("global search: %v %v", all, err)
 	}
-	if found, err := s.Search(ctx, b, app.SearchFilters{Global: true, Tags: []string{"pinned"}}); err != nil || len(found) != 1 || found[0].Entry.ID != pinned.Entry.ID {
+	if found, err := entriesOf(s.Search(ctx, b, app.SearchFilters{Global: true, Tags: []string{"pinned"}})); err != nil || len(found) != 1 || found[0].Entry.ID != pinned.Entry.ID {
 		t.Fatalf("global tag search: %v %v", found, err)
 	}
 
@@ -95,10 +95,10 @@ func TestGlobalMemorySharedAcrossProjects(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if found, err := s.Search(ctx, a, app.SearchFilters{Global: true, Query: "stacked"}); err != nil || len(found) != 1 || found[0].Entry.ID != replacement.Entry.ID {
+	if found, err := entriesOf(s.Search(ctx, a, app.SearchFilters{Global: true, Query: "stacked"})); err != nil || len(found) != 1 || found[0].Entry.ID != replacement.Entry.ID {
 		t.Fatalf("replacement not global: %v %v", found, err)
 	}
-	if found, err := s.Search(ctx, b, app.SearchFilters{Query: "stacked"}); err != nil || len(found) != 0 {
+	if found, err := entriesOf(s.Search(ctx, b, app.SearchFilters{Query: "stacked"})); err != nil || len(found) != 0 {
 		t.Fatalf("replacement written to the project: %v %v", found, err)
 	}
 	old, err := s.Get(ctx, a, unpinned.Entry.ID)
@@ -128,7 +128,7 @@ func TestGlobalMemorySharedAcrossProjects(t *testing.T) {
 		t.Fatalf("update global relations: %v", err)
 	}
 	for _, f := range []app.SearchFilters{{Global: true, File: "build.sh"}, {Global: true, Commit: "HEAD"}, {Global: true, Source: "peer"}} {
-		if _, err := s.Search(ctx, a, f); !errors.Is(err, model.ErrInvalidInput) {
+		if _, err := entriesOf(s.Search(ctx, a, f)); !errors.Is(err, model.ErrInvalidInput) {
 			t.Fatalf("search %+v: %v", f, err)
 		}
 	}
@@ -147,7 +147,7 @@ func TestGlobalMemorySharedAcrossProjects(t *testing.T) {
 	if slices.ContainsFunc(loose.Relations, func(r model.Relation) bool { return r.Type == model.OriginEdge }) {
 		t.Fatalf("origin recorded outside Git: %+v", loose.Relations)
 	}
-	if found, err := s.Search(ctx, outside, app.SearchFilters{Global: true, Query: "outside"}); err != nil || len(found) != 1 {
+	if found, err := entriesOf(s.Search(ctx, outside, app.SearchFilters{Global: true, Query: "outside"})); err != nil || len(found) != 1 {
 		t.Fatalf("global search outside Git: %v %v", found, err)
 	}
 	pins, truncated, err := s.Pinned(ctx)
@@ -229,7 +229,7 @@ func TestGlobalRecallFiltersByHost(t *testing.T) {
 		}
 	}
 	// Search is not filtered by host, so other machines' entries stay editable.
-	if found, err := s.Search(ctx, cwd, app.SearchFilters{Global: true}); err != nil || len(found) != 4 {
+	if found, err := entriesOf(s.Search(ctx, cwd, app.SearchFilters{Global: true})); err != nil || len(found) != 4 {
 		t.Fatalf("global search: %d %v", len(found), err)
 	}
 	// Without ELEPHANT_HOST the operating system's host name applies.

@@ -35,7 +35,10 @@ type Store struct {
 	mu   sync.Mutex
 	path string
 }
-type transaction struct{ db *native.DB }
+type transaction struct {
+	db      *native.DB
+	indexed string // the search whose temp index exists; see indexText
+}
 
 func Open(path string) (*Store, error) {
 	if filepath.Ext(path) != ".zova" {

@@ -61,7 +61,7 @@ func TestRemoteSendCarriesTags(t *testing.T) {
 		t.Fatal("entry resent with other tags was accepted")
 	}
 	found, err := b.Search(ctx, cwd, SearchFilters{Source: aid, Tags: []string{"build"}})
-	if err != nil || len(found) != 1 || !slices.Equal(found[0].Tags, []string{"build", "host:mac"}) {
+	if err != nil || len(found.Entries) != 1 || !slices.Equal(found.Entries[0].Tags, []string{"build", "host:mac"}) {
 		t.Fatalf("received tags: %+v %v", found, err)
 	}
 

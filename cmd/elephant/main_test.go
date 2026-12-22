@@ -315,31 +315,30 @@ func TestSearchCLIFilters(t *testing.T) {
 		args := append([]string{"--db", database, "--cwd", cwd, "search", "--limit", "50"}, extra...)
 		return append(args, "gateway")
 	}
-	var all []struct {
-		Entry struct {
-			ID        string `json:"id"`
-			UpdatedAt string `json:"updated_at"`
-		} `json:"entry"`
-		Match []string `json:"match"`
+	search := func(extra ...string) []app.SearchResult {
+		t.Helper()
+		var found app.SearchResults
+		if err := json.Unmarshal([]byte(runOK(q(extra...))), &found); err != nil {
+			t.Fatalf("search: %v %s", err, out.String())
+		}
+		return found.Entries
 	}
-	if err := json.Unmarshal([]byte(runOK(q())), &all); err != nil || len(all) != 2 {
-		t.Fatalf("search: %d %v %s", len(all), err, out.String())
+	all := search()
+	if len(all) != 2 {
+		t.Fatalf("search: %s", out.String())
 	}
 	// Time filters compose with the text query.
-	betaStamp := strings.Replace(all[0].Entry.UpdatedAt, "+0000", "Z", 1)
-	alphaStamp := strings.Replace(all[1].Entry.UpdatedAt, "+0000", "Z", 1)
-	var newer []map[string]any
-	if err := json.Unmarshal([]byte(runOK(q("--updated-after", betaStamp))), &newer); err != nil || len(newer) != 1 {
-		t.Fatalf("updated-after: %d %v %s", len(newer), err, out.String())
+	betaStamp := all[0].Entry.UpdatedAt.Format(time.RFC3339Nano)
+	alphaStamp := all[1].Entry.UpdatedAt.Format(time.RFC3339Nano)
+	if found := search("--updated-after", betaStamp); len(found) != 1 {
+		t.Fatalf("updated-after: %s", out.String())
 	}
-	var older []map[string]any
-	if err := json.Unmarshal([]byte(runOK(q("--updated-before", alphaStamp))), &older); err != nil || len(older) != 1 {
-		t.Fatalf("updated-before: %d %v %s", len(older), err, out.String())
+	if found := search("--updated-before", alphaStamp); len(found) != 1 {
+		t.Fatalf("updated-before: %s", out.String())
 	}
 	// Kind and status filters still compose.
-	var onlyFacts []map[string]any
-	if err := json.Unmarshal([]byte(runOK(q("--kind", "fact"))), &onlyFacts); err != nil || len(onlyFacts) != 1 {
-		t.Fatalf("kind: %d %v %s", len(onlyFacts), err, out.String())
+	if found := search("--kind", "fact"); len(found) != 1 {
+		t.Fatalf("kind: %s", out.String())
 	}
 	// Invalid RFC3339 is rejected as invalid input, not a server error.
 	out.Reset()
@@ -573,9 +572,9 @@ func TestTagsCLI(t *testing.T) {
 	}
 	var plain app.Record
 	runJSON(&plain, "add", "fact", "--title", "Untagged", "--body", "fact")
-	var found []app.SearchResult
+	var found app.SearchResults
 	runJSON(&found, "search", "--tag", "build", "--tag", "disk")
-	if len(found) != 1 || found[0].Entry.ID != added.Entry.ID {
+	if len(found.Entries) != 1 || found.Entries[0].Entry.ID != added.Entry.ID {
 		t.Fatalf("search: %+v", found)
 	}
 	var counts []app.TagCount

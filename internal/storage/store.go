@@ -51,6 +51,12 @@ type Tx interface {
 	GetCheckpoint(model.Project, string) (model.Checkpoint, error)
 	ListCheckpoints(model.Project, int, int) ([]model.Checkpoint, error)
 	Search(model.Project, model.SearchQuery) ([]model.Entry, error)
+	// SearchCheckpoints returns the checkpoints matching a text query, best
+	// first and at most limit.
+	SearchCheckpoints(p model.Project, query string, limit int) ([]model.CheckpointMatch, error)
+	// Similar returns the unreplaced entries whose text most resembles that of
+	// a stored entry, most similar first and at most limit.
+	Similar(p model.Project, e model.Entry, limit int) ([]model.Entry, error)
 	// Incoming lists edges pointing at a node, oldest first, and reports
 	// whether more than MaxIncoming edges exist.
 	Incoming(string) ([]model.Relation, bool, error)
