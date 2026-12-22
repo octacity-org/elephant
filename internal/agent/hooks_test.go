@@ -1,9 +1,11 @@
 package agent_test
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -136,9 +138,12 @@ func TestSetupHooksClaudeCode(t *testing.T) {
 		t.Fatalf("%+v %v", first, err)
 	}
 	ours := `{"matcher":"startup|clear|compact","hooks":[{"type":"command","command":"/opt/elephant --db /data/elephant.zova recall --brief","timeout":10}]}`
-	want := "{\n  \"model\": \"opus\",\n  \"hooks\": {\n    \"SessionStart\": [\n      " + userGroup + ", " + ours + "\n    ]\n  }\n}\n"
-	if got := read(t, settings); got != want {
-		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	want := read(t, settings)
+	if !strings.HasPrefix(want, "{\n  \"model\": \"opus\",\n  \"hooks\": {\n    \"SessionStart\": [\n      "+userGroup+", "+ours+"\n    ]") {
+		t.Fatalf("got:\n%s", want)
+	}
+	if !sameJSON(t, `[{"matcher":"Read|Edit|Write","hooks":[{"type":"command","command":"/opt/elephant --db /data/elephant.zova file-hook","timeout":10}]}]`, settings, "hooks", "PostToolUse") {
+		t.Fatalf("got:\n%s", want)
 	}
 	second, err := agent.Configure(in, e)
 	if err != nil || second.HookChanged || read(t, settings) != want {
@@ -150,14 +155,30 @@ func TestSetupHooksClaudeCode(t *testing.T) {
 	if _, err = agent.Configure(in, e); err != nil {
 		t.Fatal(err)
 	}
-	moved := strings.Replace(want, "/opt/elephant --db", "/new/elephant --db", 1)
+	moved := strings.ReplaceAll(want, "/opt/elephant --db", "/new/elephant --db")
 	if got := read(t, settings); got != moved {
 		t.Fatalf("got:\n%s\nwant:\n%s", got, moved)
 	}
 	hook, err := agent.InspectHook("claude-code", e)
-	if err != nil || !hook.Installed || hook.Path != settings || hook.Command != "/new/elephant --db /data/elephant.zova recall --brief" {
+	if err != nil || !hook.Installed || hook.Path != settings || hook.Command != "/new/elephant --db /data/elephant.zova recall --brief" || hook.FileCommand != "/new/elephant --db /data/elephant.zova file-hook" {
 		t.Fatalf("%+v %v", hook, err)
 	}
+}
+
+// sameJSON reports whether the value at path in a JSON file equals want.
+func sameJSON(t *testing.T, want, file string, path ...string) bool {
+	t.Helper()
+	var got, expected any
+	if err := json.Unmarshal([]byte(read(t, file)), &got); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(want), &expected); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range path {
+		got = got.(map[string]any)[key]
+	}
+	return reflect.DeepEqual(got, expected)
 }
 
 func TestSetupHooksClaudeCodeCreatesSettings(t *testing.T) {
@@ -168,25 +189,11 @@ func TestSetupHooksClaudeCodeCreatesSettings(t *testing.T) {
 		t.Fatalf("%+v %v", result, err)
 	}
 	settings := filepath.Join(home, ".claude", "settings.json")
-	want := `{
-  "hooks": {
-    "SessionStart": [
-      {
-        "hooks": [
-          {
-            "command": "'/opt/my tools/elephant' recall --brief",
-            "timeout": 10,
-            "type": "command"
-          }
-        ],
-        "matcher": "startup|clear|compact"
-      }
-    ]
-  }
-}
-`
-	if got := read(t, settings); got != want {
-		t.Fatalf("got:\n%s", got)
+	if !sameJSON(t, `{"hooks": {
+		"SessionStart": [{"matcher": "startup|clear|compact", "hooks": [{"type": "command", "command": "'/opt/my tools/elephant' recall --brief", "timeout": 10}]}],
+		"PostToolUse": [{"matcher": "Read|Edit|Write", "hooks": [{"type": "command", "command": "'/opt/my tools/elephant' file-hook", "timeout": 10}]}]
+	}}`, settings) {
+		t.Fatalf("got:\n%s", read(t, settings))
 	}
 }
 
@@ -238,7 +245,7 @@ timeout = 10
 		t.Fatalf("got:\n%s\nwant:\n%s", got, moved)
 	}
 	hook, err := agent.InspectHook("codex", e)
-	if err != nil || !hook.Installed || hook.Command != "/new/elephant --db /data/elephant.zova recall --brief" {
+	if err != nil || !hook.Installed || hook.Command != "/new/elephant --db /data/elephant.zova recall --brief" || hook.FileCommand != "" {
 		t.Fatalf("%+v %v", hook, err)
 	}
 }
@@ -280,6 +287,18 @@ func TestSetupHooksClaudeCodeReformattedGroupIsUnchanged(t *testing.T) {
           }
         ],
         "matcher": "startup|clear|compact"
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "command": "/opt/elephant file-hook",
+            "timeout": 10,
+            "type": "command"
+          }
+        ],
+        "matcher": "Read|Edit|Write"
       }
     ]
   }

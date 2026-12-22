@@ -26,7 +26,7 @@ func runSetup(ctx context.Context, out, logs io.Writer, args []string, dbPath st
 	fs.SetOutput(logs)
 	configPath := fs.String("config", "", "write this configuration file instead of the agent default")
 	actor := fs.String("actor", "", "explicit actor identity recorded on new entries")
-	hooks := fs.Bool("hooks", false, "also install a session-start hook that runs recall --brief")
+	hooks := fs.Bool("hooks", false, "also install the session-start hook, and for claude-code the file hook")
 	structured := fs.Bool("json", false, "print machine-readable output")
 	if len(args) == 0 {
 		return fmt.Errorf("%w: setup requires exactly one agent name (%s)", model.ErrInvalidInput, strings.Join(agent.Names(), ", "))
@@ -64,10 +64,15 @@ func runSetup(ctx context.Context, out, logs io.Writer, args []string, dbPath st
 	if result.HookPath != "" {
 		fmt.Fprintf(out, "session hook: %s\n", result.HookPath)
 		fmt.Fprintf(out, "hook command: %s\n", result.HookCommand)
+		installed := "session-start hook"
+		if result.FileHookCommand != "" {
+			fmt.Fprintf(out, "file hook command: %s\n", result.FileHookCommand)
+			installed = "session-start hook and the file hook"
+		}
 		if result.HookChanged {
-			fmt.Fprintln(out, "installed the session-start hook; other hooks were preserved")
+			fmt.Fprintf(out, "installed the %s; other hooks were preserved\n", installed)
 		} else {
-			fmt.Fprintln(out, "session-start hook already up to date")
+			fmt.Fprintf(out, "%s already up to date\n", installed)
 		}
 	}
 	for _, note := range result.Notes {

@@ -278,7 +278,7 @@ func TestSetupHooksAndDoctor(t *testing.T) {
 		t.Fatal(err)
 	}
 	settings := filepath.Join(home, ".claude", "settings.json")
-	for _, want := range []string{"configured claude-code at " + filepath.Join(home, ".claude.json"), "session hook: " + settings, "recall --brief", "installed the session-start hook"} {
+	for _, want := range []string{"configured claude-code at " + filepath.Join(home, ".claude.json"), "session hook: " + settings, "recall --brief", "file-hook", "installed the session-start hook and the file hook"} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("missing %q in:\n%s", want, out.String())
 		}
@@ -287,7 +287,7 @@ func TestSetupHooksAndDoctor(t *testing.T) {
 		t.Fatalf("%s %v", content, err)
 	}
 	report := doctor()
-	if checkStatus(t, report, "hooks") != statusOK || !strings.Contains(checkDetail(report, "hooks"), "claude-code") || checkStatus(t, report, "mcp") != statusOK {
+	if checkStatus(t, report, "hooks") != statusOK || !strings.Contains(checkDetail(report, "hooks"), "claude-code: session-start and file (") || checkStatus(t, report, "mcp") != statusOK {
 		t.Fatalf("installed hook: %+v", report.Checks)
 	}
 
@@ -297,6 +297,29 @@ func TestSetupHooksAndDoctor(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "/hooks") {
 		t.Fatalf("missing the Codex trust note:\n%s", out.String())
+	}
+
+	// An installation from before the file hook is fine, and says how to add it.
+	content, err := os.ReadFile(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var config struct {
+		Hooks map[string]any `json:"hooks"`
+	}
+	if err := json.Unmarshal(content, &config); err != nil {
+		t.Fatal(err)
+	}
+	delete(config.Hooks, "PostToolUse")
+	if content, err = json.Marshal(config); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(settings, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	report = doctor()
+	if checkStatus(t, report, "hooks") != statusOK || !strings.Contains(checkDetail(report, "hooks"), "run elephant setup claude-code --hooks to add the other") {
+		t.Fatalf("session hook only: %+v", report.Checks)
 	}
 
 	// A hook for another database is stale for this installation.
