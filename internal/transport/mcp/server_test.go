@@ -138,7 +138,9 @@ func TestMCPToolsValidationAndContinuity(t *testing.T) {
 		want string
 	}{
 		{"list_tags", map[string]any{}, `{"entries":1,"tag":"build"}`},
+		{"search_entries", map[string]any{"tags": []string{"build"}}, `{"entries":[{"entry":`},
 		{"search_entries", map[string]any{"tags": []string{"build"}}, `"tags":["build"]`},
+		{"add_fact", map[string]any{"title": "Tagged", "body": "fact"}, `"similar":[{"id":"`},
 		{"add_fact", map[string]any{"title": "Global", "body": "fact", "tags": []string{"pinned"}, "global": true}, `"tags":["pinned"]`},
 		{"recall_project", map[string]any{}, `"global":[{"entry":`},
 		{"search_entries", map[string]any{"global": true}, `"title":"Global"`},

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -59,7 +60,7 @@ func TestTagsAddSearchUpdateAndList(t *testing.T) {
 	}
 	search := func(tags ...string) []app.SearchResult {
 		t.Helper()
-		res, err := s.Search(ctx, cwd, app.SearchFilters{Query: "builds", Tags: tags})
+		res, err := entriesOf(s.Search(ctx, cwd, app.SearchFilters{Query: "builds", Tags: tags}))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -77,7 +78,7 @@ func TestTagsAddSearchUpdateAndList(t *testing.T) {
 	if res := search("build", "other"); len(res) != 0 {
 		t.Fatalf("every tag must match: %+v", res)
 	}
-	if _, err := s.Search(ctx, cwd, app.SearchFilters{Tags: []string{"bad tag"}}); !errors.Is(err, model.ErrInvalidInput) {
+	if _, err := entriesOf(s.Search(ctx, cwd, app.SearchFilters{Tags: []string{"bad tag"}})); !errors.Is(err, model.ErrInvalidInput) {
 		t.Fatalf("invalid search tag: %v", err)
 	}
 
@@ -135,7 +136,7 @@ func TestTagsStayInTheirProject(t *testing.T) {
 	if err != nil || len(counts) != 1 || counts[0].Entries != 1 {
 		t.Fatalf("%+v %v", counts, err)
 	}
-	res, err := s.Search(ctx, cwdA, app.SearchFilters{Tags: []string{"shared"}})
+	res, err := entriesOf(s.Search(ctx, cwdA, app.SearchFilters{Tags: []string{"shared"}}))
 	if err != nil || len(res) != 1 || res[0].Entry.Title != "A fact" {
 		t.Fatalf("%+v %v", res, err)
 	}
@@ -204,5 +205,50 @@ func TestTagsExportImportAdoptReview(t *testing.T) {
 	slices.Sort(tags)
 	if !slices.Equal(tags, []string{"host:a", "zova"}) {
 		t.Fatalf("archive tags = %q in %+v", tags, recalled.Relations)
+	}
+}
+
+// A query word also matches an entry's tag of that name, so tagged entries are
+// found without the tags filter. Words may match in different places.
+func TestSearchWordsMatchTags(t *testing.T) {
+	ctx := context.Background()
+	cwd := searchRepo(t)
+	db, err := zova.Open(filepath.Join(t.TempDir(), "tag-words.zova"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	s := app.New(db)
+	tagged, err := s.Add(ctx, cwd, model.Fact, app.CreateInput{Title: "Batch the writes", Body: "One commit per page", Tags: []string{"performance", "phase-11"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Add(ctx, cwd, model.Fact, app.CreateInput{Title: "Split the reads", Body: "Untagged"}); err != nil {
+		t.Fatal(err)
+	}
+	other := searchRepo(t)
+	if out, err := exec.Command("git", "-C", other, "remote", "set-url", "origin", "https://github.com/test/other.git").CombinedOutput(); err != nil {
+		t.Fatalf("%s %v", out, err)
+	}
+	if _, err = s.Add(ctx, other, model.Fact, app.CreateInput{Title: "Other project", Body: "Elsewhere", Tags: []string{"performance"}}); err != nil {
+		t.Fatal(err)
+	}
+	for query, match := range map[string]string{
+		"performance":       "tag",
+		"PERFORMANCE batch": "tag,title",
+		"phase-11 commit":   "body,tag",
+	} {
+		res, err := entriesOf(s.Search(ctx, cwd, app.SearchFilters{Query: query}))
+		if err != nil || len(res) != 1 || res[0].Entry.ID != tagged.Entry.ID || strings.Join(res[0].Match, ",") != match {
+			t.Fatalf("%q: %+v %v", query, res, err)
+		}
+	}
+	// Part of a tag name does not match.
+	if res, err := entriesOf(s.Search(ctx, cwd, app.SearchFilters{Query: "perf"})); err != nil || len(res) != 0 {
+		t.Fatalf("part of a tag: %+v %v", res, err)
+	}
+	res, err := entriesOf(s.Search(ctx, cwd, app.SearchFilters{Query: "performance", Tags: []string{"phase-11"}}))
+	if err != nil || len(res) != 1 || strings.Join(res[0].Match, ",") != "tag" {
+		t.Fatalf("word and filter: %+v %v", res, err)
 	}
 }

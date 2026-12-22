@@ -1,9 +1,12 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -20,7 +23,32 @@ type SearchResult struct {
 	Entry model.Entry `json:"entry"`
 	Tags  []string    `json:"tags"`
 	Match []string    `json:"match"`
+	// Links names the entries this one is linked to, replacements first.
+	Links          []LinkedEntry `json:"links,omitempty"`
+	LinksTruncated bool          `json:"links_truncated,omitempty"`
 }
+
+// LinkedEntry is one end of a relation between two entries. Direction is
+// incoming when the named entry holds the relation: an incoming supersedes
+// means that the named decision replaced this one.
+type LinkedEntry struct {
+	Type      string `json:"type"`
+	Direction string `json:"direction"`
+	EntryRef
+}
+
+// SearchResults holds the matching entries and, for a query without filters,
+// the best matching checkpoints on the first page.
+type SearchResults struct {
+	Entries     []SearchResult          `json:"entries"`
+	Checkpoints []model.CheckpointMatch `json:"checkpoints,omitempty"`
+}
+
+// Bounds of what search adds to the matching entries.
+const (
+	searchLinkLimit       = 10
+	searchCheckpointLimit = 5
+)
 
 // Search filters supported by CLI and MCP. Source selects a remote source
 // table; empty means the local project. Commit, CommitStart and CommitEnd
@@ -219,52 +247,55 @@ func (m *commitMatcher) matches(ctx context.Context, e model.Entry) (bool, error
 // The file and commit-range filters compose before limit/offset pagination:
 // matching entries keep their position in the deterministic ordering instead
 // of being lost to a SQL page that was sliced before the filter ran.
-func (s *Service) Search(ctx context.Context, cwd string, f SearchFilters) (out []SearchResult, err error) {
-	out = []SearchResult{}
+func (s *Service) Search(ctx context.Context, cwd string, f SearchFilters) (out SearchResults, err error) {
+	out.Entries = []SearchResult{}
 	if f.Kind != "" && f.Kind != model.Fact && f.Kind != model.Decision && f.Kind != model.Task {
-		return nil, model.ErrInvalidKind
+		return out, model.ErrInvalidKind
 	}
 	if f.Status != "" && !model.ValidStatus(f.Kind, f.Status) {
-		return nil, model.ErrInvalidStatus
+		return out, model.ErrInvalidStatus
 	}
 	if f.Limit < 0 || f.Limit > 50 || f.Offset < 0 {
-		return nil, fmt.Errorf("%w: limit must be 0–50 and offset nonnegative", model.ErrInvalidInput)
+		return out, fmt.Errorf("%w: limit must be 0–50 and offset nonnegative", model.ErrInvalidInput)
 	}
+	// Checkpoints have no kind, status, tags or other entry fields, so only a
+	// query without filters finds them.
+	plain := f.Offset == 0 && f.Kind == "" && f.Status == "" && f.Actor == "" && f.TargetVersion == "" && f.Commit == "" && f.CommitStart == "" && f.CommitEnd == "" && f.File == "" && len(f.Tags) == 0 && f.Source == "" && !f.Global && f.UpdatedAfter == nil && f.UpdatedBefore == nil
 	limit := f.Limit
 	if limit == 0 {
 		limit = 20
 	}
 	terms, err := model.SearchTerms(strings.ToLower(f.Query))
 	if err != nil {
-		return nil, err
+		return out, err
 	}
 	tags, err := model.NormalizeTags(f.Tags)
 	if err != nil {
-		return nil, err
+		return out, err
 	}
 	// Global memory has no files, commits, or remote copies, and needs no
 	// repository.
 	if f.Global && (f.File != "" || f.Commit != "" || f.CommitStart != "" || f.CommitEnd != "" || f.Source != "") {
-		return nil, fmt.Errorf("%w: global search takes no file, commit, or remote filter", model.ErrInvalidInput)
+		return out, fmt.Errorf("%w: global search takes no file, commit, or remote filter", model.ErrInvalidInput)
 	}
 	g, err := gitrepo.Inspect(ctx, cwd)
 	if f.Global && errors.Is(err, gitrepo.ErrNotGitRepository) {
 		g, err = gitrepo.Metadata{}, nil
 	}
 	if err != nil {
-		return nil, err
+		return out, err
 	}
 	var cleanFile string
 	if f.File != "" {
 		if cleanFile, err = repoFile(g, f.File); err != nil {
-			return nil, err
+			return out, err
 		}
 	}
 	// Resolve requested range bounds up front: an unresolvable bound must
 	// fail the query before any entry is examined.
 	matcher, err := newCommitMatcher(ctx, g.Root, f)
 	if err != nil {
-		return nil, err
+		return out, err
 	}
 	err = s.store.Transact(ctx, func(tx storage.Tx) error {
 		var project model.Project
@@ -371,13 +402,6 @@ func (s *Service) Search(ctx context.Context, cwd string, f SearchFilters) (out 
 				if cleanFile != "" {
 					match = append(match, "file")
 				}
-				if len(tags) > 0 {
-					match = append(match, "tag")
-				}
-				if len(match) == 0 {
-					match = []string{"filter"}
-				}
-				sort.Strings(match)
 				if collected < skip {
 					collected++
 					continue
@@ -386,7 +410,24 @@ func (s *Service) Search(ctx context.Context, cwd string, f SearchFilters) (out 
 				if err != nil {
 					return err
 				}
-				out = append(out, SearchResult{Entry: e, Tags: tagsOf(links), Match: match})
+				entryTags := tagsOf(links)
+				if len(tags) > 0 || slices.ContainsFunc(terms, func(term string) bool { return slices.Contains(entryTags, term) }) {
+					match = append(match, "tag")
+				}
+				if slices.ContainsFunc(terms, func(term string) bool {
+					return !strings.Contains(title, term) && !strings.Contains(body, term) && !slices.Contains(entryTags, term)
+				}) {
+					match = append(match, "partial")
+				}
+				if len(match) == 0 {
+					match = []string{"filter"}
+				}
+				sort.Strings(match)
+				result := SearchResult{Entry: e, Tags: entryTags, Match: match}
+				if result.Links, result.LinksTruncated, err = linkedEntries(tx, project, e.ID, links); err != nil {
+					return err
+				}
+				out.Entries = append(out.Entries, result)
 				collected++
 				if collected >= skip+limit {
 					break
@@ -397,9 +438,72 @@ func (s *Service) Search(ctx context.Context, cwd string, f SearchFilters) (out 
 				break
 			}
 		}
-		return nil
+		if len(terms) > 0 && plain {
+			out.Checkpoints, err = searchCheckpoints(tx, project, f.Query)
+		}
+		return err
 	})
 	return
+}
+
+// searchCheckpoints finds checkpoints and shortens their summaries. A passage
+// quoted from a summary that is shown in full is dropped.
+func searchCheckpoints(tx storage.Tx, p model.Project, query string) ([]model.CheckpointMatch, error) {
+	found, err := tx.SearchCheckpoints(p, query, searchCheckpointLimit)
+	if err != nil {
+		return nil, err
+	}
+	for i := range found {
+		c := &found[i]
+		if runes := []rune(c.Summary); len(runes) > RecallBodyRunes {
+			c.Summary = string(runes[:RecallBodyRunes-1]) + "…"
+			continue
+		}
+		c.Matches = slices.DeleteFunc(c.Matches, func(m model.CheckpointText) bool { return m.Field == "summary" })
+	}
+	return found, nil
+}
+
+// linkedEntries names the entries at the other end of an entry's relations,
+// given its outgoing ones. A replacement comes first, because it means that
+// the entry no longer holds; the rest are ordered by type, newest first.
+func linkedEntries(tx storage.Tx, p model.Project, id string, outgoing []model.Relation) (out []LinkedEntry, truncated bool, err error) {
+	incoming, _, err := tx.Incoming(model.EntryNode(p, id))
+	if err != nil {
+		return nil, false, err
+	}
+	add := func(node, edge, direction string) {
+		if other, ok := projectEntryID(p, node); ok && inProject(p, node) {
+			out = append(out, LinkedEntry{Type: edge, Direction: direction, EntryRef: EntryRef{ID: other}})
+		}
+	}
+	for _, r := range incoming {
+		add(r.From, r.Type, "incoming")
+	}
+	for _, r := range outgoing {
+		add(r.To, r.Type, "outgoing")
+	}
+	replaced := func(l LinkedEntry) bool { return l.Type == "supersedes" && l.Direction == "incoming" }
+	slices.SortFunc(out, func(a, b LinkedEntry) int {
+		if replaced(a) != replaced(b) {
+			if replaced(a) {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Or(strings.Compare(a.Type, b.Type), strings.Compare(a.Direction, b.Direction), strings.Compare(b.ID, a.ID))
+	})
+	if len(out) > searchLinkLimit {
+		out, truncated = out[:searchLinkLimit], true
+	}
+	for i := range out {
+		e, err := tx.Get(p, out[i].ID)
+		if err != nil {
+			return nil, false, err
+		}
+		out[i].EntryRef = refer(e)
+	}
+	return out, truncated, nil
 }
 
 func (s *Service) resolveSourceForProjectLite(tx storage.Tx, identity, selector string, remotes []model.Remote) (model.Project, error) {
@@ -597,6 +701,40 @@ func (s *Service) History(ctx context.Context, cwd, file string, limit int) (out
 			out = out[:limit]
 		}
 		return nil
+	})
+	return
+}
+
+// FileMemory lists the unfinished entries linked to the file at an absolute
+// path, newest first, with its repository-relative path. The file may belong
+// to any repository. It finds nothing for a file outside a repository or in
+// one Elephant does not know, and never creates a project.
+func (s *Service) FileMemory(ctx context.Context, file string) (rel string, out []model.Entry, err error) {
+	dir := filepath.Dir(file)
+	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
+		return "", nil, nil
+	}
+	g, err := gitrepo.Locate(ctx, dir)
+	if errors.Is(err, gitrepo.ErrNotGitRepository) {
+		return "", nil, nil
+	}
+	if err != nil {
+		return "", nil, err
+	}
+	if rel, err = repoFile(g, filepath.Base(file)); err != nil {
+		return "", nil, err
+	}
+	err = s.store.Transact(ctx, func(tx storage.Tx) error {
+		p, err := tx.Project(g.Identity)
+		if errors.Is(err, model.ErrProjectNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		entries, _, err := fileEntries(tx, p, rel)
+		out = slices.DeleteFunc(entries, func(e model.Entry) bool { return model.Terminal(e.Kind, e.Status) })
+		return err
 	})
 	return
 }

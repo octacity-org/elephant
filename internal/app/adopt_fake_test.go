@@ -250,7 +250,10 @@ func (t *fakeTx) Search(p model.Project, q model.SearchQuery) ([]model.Entry, er
 			continue
 		}
 		if slices.ContainsFunc(terms, func(term string) bool {
-			return !strings.Contains(strings.ToLower(e.Title), term) && !strings.Contains(strings.ToLower(e.Body), term)
+			tagged := slices.ContainsFunc(t.st.links[model.EntryNode(p, e.ID)], func(r model.Relation) bool {
+				return r.Type == model.TagEdge && r.To == model.TagNode(term)
+			})
+			return !tagged && !strings.Contains(strings.ToLower(e.Title), term) && !strings.Contains(strings.ToLower(e.Body), term)
 		}) {
 			continue
 		}
@@ -287,6 +290,14 @@ func (t *fakeTx) GetCheckpoint(model.Project, string) (model.Checkpoint, error) 
 	return model.Checkpoint{}, model.ErrEntryNotFound
 }
 func (t *fakeTx) ListCheckpoints(model.Project, int, int) ([]model.Checkpoint, error) {
+	return nil, nil
+}
+
+func (t *fakeTx) SearchCheckpoints(model.Project, string, int) ([]model.CheckpointMatch, error) {
+	return nil, nil
+}
+
+func (t *fakeTx) Similar(model.Project, model.Entry, int) ([]model.Entry, error) {
 	return nil, nil
 }
 

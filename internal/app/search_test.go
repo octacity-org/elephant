@@ -54,22 +54,22 @@ func TestSearchRelatedHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := s.Search(ctx, cwd, app.SearchFilters{Query: "shutdown ownership"})
+	res, err := entriesOf(s.Search(ctx, cwd, app.SearchFilters{Query: "shutdown ownership"}))
 	if err != nil || len(res) == 0 {
 		t.Fatalf("%+v %v", res, err)
 	}
 	if res[0].Match == nil {
 		t.Fatal("missing match metadata")
 	}
-	byActor, err := s.Search(ctx, cwd, app.SearchFilters{Actor: "searcher"})
+	byActor, err := entriesOf(s.Search(ctx, cwd, app.SearchFilters{Actor: "searcher"}))
 	if err != nil || len(byActor) != 3 {
 		t.Fatalf("%+v %v", byActor, err)
 	}
-	byFile, err := s.Search(ctx, cwd, app.SearchFilters{File: "internal/runtime/worker.go"})
+	byFile, err := entriesOf(s.Search(ctx, cwd, app.SearchFilters{File: "internal/runtime/worker.go"}))
 	if err != nil || len(byFile) != 1 || byFile[0].Entry.ID != fact.Entry.ID {
 		t.Fatalf("%+v %v", byFile, err)
 	}
-	byKind, err := s.Search(ctx, cwd, app.SearchFilters{Kind: model.Task, Query: "shutdown"})
+	byKind, err := entriesOf(s.Search(ctx, cwd, app.SearchFilters{Kind: model.Task, Query: "shutdown"}))
 	if err != nil || len(byKind) != 1 {
 		t.Fatalf("%+v %v", byKind, err)
 	}
@@ -96,8 +96,8 @@ func TestSearchRelatedHistory(t *testing.T) {
 	}
 }
 
-// A multi-word query matches entries containing every word, in any order and
-// in either the title or the body; a quoted phrase must appear as written.
+// Entries containing every word, in any order and in either the title or the
+// body, rank first; a quoted phrase keeps its words together and in order.
 func TestSearchMatchesAllTerms(t *testing.T) {
 	ctx := context.Background()
 	cwd := searchRepo(t)
@@ -111,7 +111,8 @@ func TestSearchMatchesAllTerms(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.Add(ctx, cwd, model.Fact, app.CreateInput{Title: "node_key_for_id only", Body: "No edge type here"}); err != nil {
+	only, err := s.Add(ctx, cwd, model.Fact, app.CreateInput{Title: "node_key_for_id only", Body: "No edge type here"})
+	if err != nil {
 		t.Fatal(err)
 	}
 	literal, err := s.Add(ctx, cwd, model.Fact, app.CreateInput{Title: "Coverage at 100% for a_b", Body: "Literal wildcards"})
@@ -123,7 +124,7 @@ func TestSearchMatchesAllTerms(t *testing.T) {
 	}
 	ids := func(query string) []string {
 		t.Helper()
-		res, err := s.Search(ctx, cwd, app.SearchFilters{Query: query})
+		res, err := entriesOf(s.Search(ctx, cwd, app.SearchFilters{Query: query}))
 		if err != nil {
 			t.Fatalf("%q: %v", query, err)
 		}
@@ -138,7 +139,7 @@ func TestSearchMatchesAllTerms(t *testing.T) {
 		"handles NODE_KEY_FOR_ID":     {both.Entry.ID},
 		`"edge type HANDLES"`:         {both.Entry.ID},
 		`"type edge"`:                 {},
-		"node_key_for_id missingword": {},
+		"node_key_for_id missingword": {only.Entry.ID, both.Entry.ID},
 		"100% a_b":                    {literal.Entry.ID},
 	} {
 		if got := ids(query); strings.Join(got, ",") != strings.Join(want, ",") {
@@ -146,17 +147,84 @@ func TestSearchMatchesAllTerms(t *testing.T) {
 		}
 	}
 	for _, query := range []string{"lookups HANDLES", "HANDLES lookups"} {
-		res, err := s.Search(ctx, cwd, app.SearchFilters{Query: query})
+		res, err := entriesOf(s.Search(ctx, cwd, app.SearchFilters{Query: query}))
 		if err != nil || len(res) != 1 || strings.Join(res[0].Match, ",") != "body,title" {
 			t.Fatalf("%q: %+v %v", query, res, err)
 		}
 	}
-	res, err := s.Search(ctx, cwd, app.SearchFilters{Query: "node_key_for_id resolve"})
+	res, err := entriesOf(s.Search(ctx, cwd, app.SearchFilters{Query: "node_key_for_id resolve"}))
 	if err != nil || len(res) != 1 || strings.Join(res[0].Match, ",") != "title" {
 		t.Fatalf("%+v %v", res, err)
 	}
-	if _, err = s.Search(ctx, cwd, app.SearchFilters{Query: strings.Repeat("w ", model.MaxSearchTerms+1)}); !errors.Is(err, model.ErrInvalidInput) {
+	if _, err = entriesOf(s.Search(ctx, cwd, app.SearchFilters{Query: strings.Repeat("w ", model.MaxSearchTerms+1)})); !errors.Is(err, model.ErrInvalidInput) {
 		t.Fatalf("too many terms: %v", err)
+	}
+}
+
+// Entries with every word as typed come first. After them come close matches,
+// best first: other word forms, or only some of the words. Matches far weaker
+// than the best one are left out.
+func TestSearchRanksCloseMatches(t *testing.T) {
+	ctx := context.Background()
+	cwd := searchRepo(t)
+	db, err := zova.Open(filepath.Join(t.TempDir(), "ranked.zova"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	s := app.New(db)
+	for _, in := range []app.CreateInput{
+		{Title: "Kact works on Fedora", Body: "Copy the binary to the node, then sync."},
+		{Title: "Upstream v0.12.x gap", Body: "Filed as issues."},
+		{Title: "Migrating storage formats", Body: "Backups are kept."},
+		{Title: "Notes about backups", Body: "Someone was migrating the wiki."},
+		{Title: "Parser cleanup", Body: "Removes dead code from the parser."},
+		{Title: "Batch writes", Body: "One commit per page.", Tags: []string{"performance"}},
+		{Title: "Release checklist", Body: "Tag the commit and wait for the build."},
+		{Title: "Editor settings", Body: "Use tabs in the source."},
+	} {
+		if _, err = s.Add(ctx, cwd, model.Fact, in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	search := func(f app.SearchFilters) []string {
+		t.Helper()
+		res, err := entriesOf(s.Search(ctx, cwd, f))
+		if err != nil {
+			t.Fatalf("%+v: %v", f, err)
+		}
+		out := []string{}
+		for _, r := range res {
+			out = append(out, r.Entry.Title+" "+strings.Join(r.Match, ","))
+		}
+		return out
+	}
+	for query, want := range map[string][]string{
+		// One word is missing, and "the" alone does not return an entry.
+		"copy kact binary to the fedora server": {"Kact works on Fedora body,partial,title"},
+		// Another form of a word; a title match ranks above a body match.
+		"migration":           {"Migrating storage formats partial", "Notes about backups partial"},
+		"0.12":                {"Upstream v0.12.x gap title"},
+		"performance numbers": {"Batch writes partial,tag"},
+		// Every word in the body beats one word in the title.
+		"wiki migrating":     {"Notes about backups body", "Migrating storage formats partial,title"},
+		"nothinghere":        {},
+		"#":                  {},
+		`NEAR NOT ( * ^ : "`: {},
+	} {
+		if got := search(app.SearchFilters{Query: query}); strings.Join(got, "|") != strings.Join(want, "|") {
+			t.Errorf("%q:\n got %q\nwant %q", query, got, want)
+		}
+	}
+	// Pages continue one ranking.
+	all := search(app.SearchFilters{Query: "migration"})
+	if len(all) != 2 {
+		t.Fatalf("ranked: %q", all)
+	}
+	for i, want := range all {
+		if got := search(app.SearchFilters{Query: "migration", Limit: 1, Offset: i}); len(got) != 1 || got[0] != want {
+			t.Fatalf("page %d: %q, want %q", i, got, want)
+		}
 	}
 }
 
@@ -181,7 +249,7 @@ func TestSearchPerformance(t *testing.T) {
 		}
 	}
 	start := time.Now()
-	res, err := s.Search(ctx, cwd, app.SearchFilters{Query: "shutdown", Limit: 20})
+	res, err := entriesOf(s.Search(ctx, cwd, app.SearchFilters{Query: "shutdown", Limit: 20}))
 	if err != nil || len(res) != 20 {
 		t.Fatalf("%+v %v", res, err)
 	}
@@ -220,7 +288,7 @@ func TestSearchFileFilterBeforePagination(t *testing.T) {
 		withFile[i], withFile[j] = withFile[j], withFile[i]
 	}
 	// All 20 matches survive pagination on page one.
-	res, err := s.Search(ctx, cwd, app.SearchFilters{Query: "needle", File: "pkg/old.go", Limit: 20})
+	res, err := entriesOf(s.Search(ctx, cwd, app.SearchFilters{Query: "needle", File: "pkg/old.go", Limit: 20}))
 	if err != nil || len(res) != 20 {
 		t.Fatalf("len=%d err=%v", len(res), err)
 	}
@@ -233,13 +301,13 @@ func TestSearchFileFilterBeforePagination(t *testing.T) {
 		}
 	}
 	// Offset skips matching entries, not raw rows.
-	page2, err := s.Search(ctx, cwd, app.SearchFilters{Query: "needle", File: "pkg/old.go", Limit: 5, Offset: 20})
+	page2, err := entriesOf(s.Search(ctx, cwd, app.SearchFilters{Query: "needle", File: "pkg/old.go", Limit: 5, Offset: 20}))
 	if err != nil || len(page2) != 0 {
 		t.Fatalf("offset past end: len=%d err=%v", len(page2), err)
 	}
 	// Page through a sparse stream: newer entries (with the file) are created
 	// after the change below, so exercise offset against the filtered order.
-	more, err := s.Search(ctx, cwd, app.SearchFilters{Query: "needle", File: "pkg/old.go", Limit: 3, Offset: 7})
+	more, err := entriesOf(s.Search(ctx, cwd, app.SearchFilters{Query: "needle", File: "pkg/old.go", Limit: 3, Offset: 7}))
 	if err != nil || len(more) != 3 || more[0].Entry.ID != withFile[7].Entry.ID || more[2].Entry.ID != withFile[9].Entry.ID {
 		t.Fatalf("offset window mismatch: %+v %v", more, err)
 	}
@@ -266,15 +334,15 @@ func TestSearchUpdatedTimeFilters(t *testing.T) {
 		t.Fatalf("timestamps equal: %v vs %v", old.Entry.UpdatedAt, new.Entry.UpdatedAt)
 	}
 	between := old.Entry.UpdatedAt.Add(time.Duration(new.Entry.UpdatedAt.Sub(old.Entry.UpdatedAt)/2) + time.Nanosecond)
-	after, err := s.Search(ctx, cwd, app.SearchFilters{Query: "time filter", UpdatedAfter: &between})
+	after, err := entriesOf(s.Search(ctx, cwd, app.SearchFilters{Query: "time filter", UpdatedAfter: &between}))
 	if err != nil || len(after) != 1 || after[0].Entry.ID != new.Entry.ID {
 		t.Fatalf("updated-after: %+v %v", after, err)
 	}
-	before, err := s.Search(ctx, cwd, app.SearchFilters{Query: "time filter", UpdatedBefore: &between})
+	before, err := entriesOf(s.Search(ctx, cwd, app.SearchFilters{Query: "time filter", UpdatedBefore: &between}))
 	if err != nil || len(before) != 1 || before[0].Entry.ID != old.Entry.ID {
 		t.Fatalf("updated-before: %+v %v", before, err)
 	}
-	both, err := s.Search(ctx, cwd, app.SearchFilters{Query: "time filter", UpdatedAfter: &old.Entry.UpdatedAt, UpdatedBefore: &new.Entry.UpdatedAt})
+	both, err := entriesOf(s.Search(ctx, cwd, app.SearchFilters{Query: "time filter", UpdatedAfter: &old.Entry.UpdatedAt, UpdatedBefore: &new.Entry.UpdatedAt}))
 	if err != nil || len(both) != 2 {
 		t.Fatalf("inclusive window: %+v %v", both, err)
 	}
@@ -327,28 +395,28 @@ func TestSearchCommitRangeFilters(t *testing.T) {
 	// Range [start, *end] spans both entries: the superseded entry lives
 	// entirely inside it, the superseding entry starts exactly at its end
 	// bound (inclusive intersection).
-	ranged, err := s.Search(ctx, cwd, app.SearchFilters{CommitStart: start, CommitEnd: *end, Limit: 50})
+	ranged, err := entriesOf(s.Search(ctx, cwd, app.SearchFilters{CommitStart: start, CommitEnd: *end, Limit: 50}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	sameIDs(t, "range composition", ranged, a.Entry.ID, b.Entry.ID)
 	// Point range at the boundary commit: the superseded entry ends there
 	// (inclusive) and the superseding entry starts there (inclusive).
-	point, err := s.Search(ctx, cwd, app.SearchFilters{Commit: *end, Limit: 50})
+	point, err := entriesOf(s.Search(ctx, cwd, app.SearchFilters{Commit: *end, Limit: 50}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	sameIDs(t, "boundary point", point, a.Entry.ID, b.Entry.ID)
 	// Point range at the original start: only the entry still spanning from
 	// there is active; the superseding entry starts strictly after it.
-	atStart, err := s.Search(ctx, cwd, app.SearchFilters{Commit: start, Limit: 50})
+	atStart, err := entriesOf(s.Search(ctx, cwd, app.SearchFilters{Commit: start, Limit: 50}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	sameIDs(t, "start point", atStart, a.Entry.ID)
 	// Open-ended lower bound drops nothing: neither entry ended before
 	// start (inclusive).
-	fromStart, err := s.Search(ctx, cwd, app.SearchFilters{CommitStart: start, Limit: 50})
+	fromStart, err := entriesOf(s.Search(ctx, cwd, app.SearchFilters{CommitStart: start, Limit: 50}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -410,13 +478,13 @@ func TestSearchCommitRangeEndpointOrdering(t *testing.T) {
 
 	expectOK := func(label string, f app.SearchFilters) {
 		t.Helper()
-		if _, err := s.Search(ctx, cwd, f); err != nil {
+		if _, err := entriesOf(s.Search(ctx, cwd, f)); err != nil {
 			t.Fatalf("%s: %v", label, err)
 		}
 	}
 	expectErr := func(label string, f app.SearchFilters, want string) {
 		t.Helper()
-		res, err := s.Search(ctx, cwd, f)
+		res, err := entriesOf(s.Search(ctx, cwd, f))
 		if err == nil {
 			t.Fatalf("%s: accepted (%d results)", label, len(res))
 		}
@@ -523,7 +591,7 @@ func TestSearchCommitRangeSemantics(t *testing.T) {
 	// Entry order within a page is updated_at DESC, id DESC; all timestamps are
 	// equal here, so ids order the matches: unbounded, touch-start, touch-end,
 	// overlap-right, overlap-left, open, inside, containing.
-	res, err := s.Search(ctx, cwd, app.SearchFilters{CommitStart: c2, CommitEnd: c4, Limit: 50})
+	res, err := entriesOf(s.Search(ctx, cwd, app.SearchFilters{CommitStart: c2, CommitEnd: c4, Limit: 50}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -536,7 +604,7 @@ func TestSearchCommitRangeSemantics(t *testing.T) {
 		t.Fatalf("match metadata: %v", m)
 	}
 	// The filter runs before pagination: offset skips matching entries.
-	page, err := s.Search(ctx, cwd, app.SearchFilters{CommitStart: c2, CommitEnd: c4, Limit: 50, Offset: 6})
+	page, err := entriesOf(s.Search(ctx, cwd, app.SearchFilters{CommitStart: c2, CommitEnd: c4, Limit: 50, Offset: 6}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -544,7 +612,7 @@ func TestSearchCommitRangeSemantics(t *testing.T) {
 		t.Fatalf("offset past matches = %v, want [inside containing]", ids)
 	}
 	// A single-commit range selects entries active at that commit.
-	point, err := s.Search(ctx, cwd, app.SearchFilters{Commit: c3, Limit: 50})
+	point, err := entriesOf(s.Search(ctx, cwd, app.SearchFilters{Commit: c3, Limit: 50}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -552,14 +620,14 @@ func TestSearchCommitRangeSemantics(t *testing.T) {
 		t.Fatalf("point c3 = %v", ids)
 	}
 	// Open-ended bounds each drop exactly the entries on the far side.
-	lower, err := s.Search(ctx, cwd, app.SearchFilters{CommitStart: c4, Limit: 50})
+	lower, err := entriesOf(s.Search(ctx, cwd, app.SearchFilters{CommitStart: c4, Limit: 50}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if ids := searchIDs(t, lower); strings.Join(ids, ",") != "unbounded,touch-end,overlap-right,open,containing,after" {
 		t.Fatalf("lower bound c4 = %v", ids)
 	}
-	upper, err := s.Search(ctx, cwd, app.SearchFilters{CommitEnd: c2, Limit: 50})
+	upper, err := entriesOf(s.Search(ctx, cwd, app.SearchFilters{CommitEnd: c2, Limit: 50}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -606,7 +674,7 @@ func TestSearchCommitRangeRequiresResolvableGitRange(t *testing.T) {
 		{"zero object", app.SearchFilters{CommitEnd: strings.Repeat("00000000000000000000000000000000000000000", 1)}},
 	}
 	for _, tc := range cases {
-		res, err := s.Search(ctx, cwd, tc.f)
+		res, err := entriesOf(s.Search(ctx, cwd, tc.f))
 		if err == nil {
 			t.Fatalf("%s: expected error, got %d results", tc.label, len(res))
 		}
@@ -618,7 +686,7 @@ func TestSearchCommitRangeRequiresResolvableGitRange(t *testing.T) {
 		}
 	}
 	// Resolvable revision syntax (refs, not just full SHAs) is accepted.
-	if res, err := s.Search(ctx, cwd, app.SearchFilters{CommitStart: "HEAD"}); err != nil || len(res) != 1 {
+	if res, err := entriesOf(s.Search(ctx, cwd, app.SearchFilters{CommitStart: "HEAD"})); err != nil || len(res) != 1 {
 		t.Fatalf("resolvable ref: %v %v", searchIDs(t, res), err)
 	}
 }
@@ -630,4 +698,9 @@ func contains(list []string, want string) bool {
 		}
 	}
 	return false
+}
+
+// entriesOf drops the checkpoints from a search.
+func entriesOf(out app.SearchResults, err error) ([]app.SearchResult, error) {
+	return out.Entries, err
 }

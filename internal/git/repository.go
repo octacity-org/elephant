@@ -44,6 +44,38 @@ type Metadata struct {
 // An unborn repository has no commit to report, so Head is empty in that
 // state. A detached HEAD has no branch name, so Branch is empty.
 func Inspect(ctx context.Context, cwd string) (Metadata, error) {
+	m, err := Locate(ctx, cwd)
+	if err != nil {
+		return Metadata{}, err
+	}
+
+	m.Head, err = runGit(ctx, cwd, "rev-parse", "--verify", "HEAD")
+	if err != nil {
+		if !isUnbornHead(ctx, cwd) {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return Metadata{}, ctxErr
+			}
+			return Metadata{}, err
+		}
+		m.Head = ""
+	}
+
+	if m.Branch, err = runGit(ctx, cwd, "branch", "--show-current"); err != nil {
+		return Metadata{}, err
+	}
+
+	status, err := runGitBytes(ctx, cwd, "status", "--porcelain", "-z", "--untracked-files=all")
+	if err != nil {
+		return Metadata{}, err
+	}
+	m.ChangedFiles = changedFiles(status)
+	m.Dirty = len(m.ChangedFiles) > 0
+	return m, nil
+}
+
+// Locate reads only which repository cwd belongs to: Root, Identity, Name,
+// Remote and Prefix. It skips the work tree scan that Inspect does.
+func Locate(ctx context.Context, cwd string) (Metadata, error) {
 	locations, err := runGit(ctx, cwd, "rev-parse", "--show-toplevel", "--show-prefix")
 	if err != nil {
 		if isNotRepository(err) {
@@ -66,43 +98,17 @@ func Inspect(ctx context.Context, cwd string) (Metadata, error) {
 	}
 	remote = sanitizeRemote(remote)
 
-	head, err := runGit(ctx, cwd, "rev-parse", "--verify", "HEAD")
-	if err != nil {
-		if !isUnbornHead(ctx, cwd) {
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return Metadata{}, ctxErr
-			}
-			return Metadata{}, err
-		}
-		head = ""
-	}
-
-	branch, err := runGit(ctx, cwd, "branch", "--show-current")
-	if err != nil {
-		return Metadata{}, err
-	}
-
-	status, err := runGitBytes(ctx, cwd, "status", "--porcelain", "-z", "--untracked-files=all")
-	if err != nil {
-		return Metadata{}, err
-	}
-	changed := changedFiles(status)
-
 	identity, name, err := projectIdentity(ctx, cwd, root, remote)
 	if err != nil {
 		return Metadata{}, err
 	}
 
 	return Metadata{
-		Root:         root,
-		Identity:     identity,
-		Name:         name,
-		Remote:       remote,
-		Head:         head,
-		Branch:       branch,
-		Dirty:        len(changed) > 0,
-		ChangedFiles: changed,
-		Prefix:       strings.TrimSpace(prefix),
+		Root:     root,
+		Identity: identity,
+		Name:     name,
+		Remote:   remote,
+		Prefix:   strings.TrimSpace(prefix),
 	}, nil
 }
 

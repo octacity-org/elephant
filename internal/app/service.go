@@ -66,7 +66,23 @@ type Record struct {
 	// storage.MaxIncoming; the newest ones are then missing.
 	IncomingTruncated bool             `json:"incoming_truncated,omitempty"`
 	Evidence          []model.Evidence `json:"evidence"`
+	// Similar names existing entries whose text resembles a new entry's, most
+	// similar first. Only Add sets it.
+	Similar []EntryRef `json:"similar,omitempty"`
 }
+
+// EntryRef names an entry without its body.
+type EntryRef struct {
+	ID     string     `json:"id"`
+	Kind   model.Kind `json:"kind"`
+	Status string     `json:"status"`
+	Title  string     `json:"title"`
+}
+
+func refer(e model.Entry) EntryRef {
+	return EntryRef{ID: e.ID, Kind: e.Kind, Status: e.Status, Title: e.Title}
+}
+
 type Status struct {
 	Project model.Project    `json:"project"`
 	Git     gitrepo.Metadata `json:"git"`
@@ -317,10 +333,35 @@ func (s *Service) Add(ctx context.Context, cwd string, k model.Kind, in CreateIn
 				return err
 			}
 		}
-		out, err = record(tx, p, e)
+		if out, err = record(tx, p, e); err != nil {
+			return err
+		}
+		out.Similar, err = similar(tx, p, out)
 		return err
 	})
 	return
+}
+
+// similarLimit bounds the suggestions returned for a new entry.
+const similarLimit = 3
+
+// similar lists the entries whose text most resembles a new entry's, leaving
+// out those it already links to.
+func similar(tx storage.Tx, p model.Project, r Record) ([]EntryRef, error) {
+	entries, err := tx.Similar(p, r.Entry, similarLimit+len(r.Relations))
+	if err != nil {
+		return nil, err
+	}
+	var out []EntryRef
+	for _, e := range entries {
+		if len(out) == similarLimit {
+			break
+		}
+		if !slices.ContainsFunc(r.Relations, func(l model.Relation) bool { return l.To == "entry:"+e.ID }) {
+			out = append(out, refer(e))
+		}
+	}
+	return out, nil
 }
 func (s *Service) Update(ctx context.Context, cwd string, k model.Kind, id string, in UpdateInput) (out Record, err error) {
 	err = s.within(ctx, cwd, func(tx storage.Tx, p model.Project, g gitrepo.Metadata) error {

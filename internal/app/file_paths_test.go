@@ -44,7 +44,7 @@ func TestFileArgumentsResolveFromWorkingDirectory(t *testing.T) {
 			t.Fatalf("history(%s, %s) = %+v, want the fact", c.cwd, c.file, history)
 		}
 	}
-	results, err := s.Search(ctx, sub, app.SearchFilters{File: "service.go"})
+	results, err := entriesOf(s.Search(ctx, sub, app.SearchFilters{File: "service.go"}))
 	if err != nil || len(results) != 1 {
 		t.Fatalf("search by file from subdirectory = %+v, %v", results, err)
 	}
