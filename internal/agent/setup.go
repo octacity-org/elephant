@@ -17,7 +17,8 @@ type Input struct {
 	Database   string
 	ActorID    string
 	ConfigPath string
-	// Hooks also installs Elephant's session-start hook.
+	// Hooks also installs Elephant's hooks: session start, and for Claude Code
+	// the file hook.
 	Hooks bool
 }
 
@@ -32,10 +33,12 @@ type Result struct {
 	Configured bool     `json:"configured"`
 	Manual     string   `json:"manual,omitempty"`
 	// HookPath and HookCommand are set when hooks were requested.
-	HookPath    string   `json:"hook_path,omitempty"`
-	HookCommand string   `json:"hook_command,omitempty"`
-	HookChanged bool     `json:"hook_changed"`
-	Notes       []string `json:"notes,omitempty"`
+	HookPath    string `json:"hook_path,omitempty"`
+	HookCommand string `json:"hook_command,omitempty"`
+	HookChanged bool   `json:"hook_changed"`
+	// FileHookCommand is set for agents that also get the file hook.
+	FileHookCommand string   `json:"file_hook_command,omitempty"`
+	Notes           []string `json:"notes,omitempty"`
 }
 
 // State reports the Elephant entry currently present in an agent configuration.
@@ -239,7 +242,7 @@ func Configure(in Input, env Env) (Result, error) {
 	// Both edits are prepared before anything is written. Codex reads hooks
 	// from the same config.toml, so a --config path applies to both and the
 	// hook edit builds on the MCP edit.
-	out.HookCommand = hookCommand(command)
+	out.HookCommand = hookCommand(command, hookSuffix)
 	hookContent, hookUpdated, hookExisted := updated, "", existed
 	if target.Format == TOML {
 		out.HookPath = path
@@ -257,6 +260,12 @@ func Configure(in Input, env Env) (Result, error) {
 	}
 	if hookUpdated, err = editHook(target, hookContent, out.HookCommand); err != nil {
 		return out, err
+	}
+	if target.Format == ClaudeJSON {
+		out.FileHookCommand = hookCommand(command, claudeFile.suffix)
+		if hookUpdated, err = editClaudeHook(hookUpdated, out.FileHookCommand, claudeFile); err != nil {
+			return out, err
+		}
 	}
 	out.HookChanged = hookUpdated != hookContent
 	if target.Format == TOML {

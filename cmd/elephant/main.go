@@ -88,7 +88,12 @@ provenance and is idempotent. remote send --global, recall --remote --global,
 remote diff --global and adopt --global do the same for global memory.
 setup accepts --actor ID and --config FILE; unsupported agents print an example.
 setup --hooks also installs a session-start hook that runs recall --brief
-(codex and claude-code only).
+(codex and claude-code only), and for claude-code a hook that runs file-hook:
+the first time a session reads or edits a file with linked entries, it shows
+the agent their titles.
+add and supersede report up to 3 existing entries with similar text.
+search prints entries with the entries they are linked to, and for a query
+without filters also up to 5 matching checkpoints, shortened.
 doctor prints text by default and structured JSON with --json.
 recall includes a bounded evidence section for active facts; verification
 reports unchanged, changed, missing, or unavailable and never retires a fact.
@@ -209,6 +214,15 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 		return runSetup(ctx, out, logs, rest, *dbPath)
 	case "doctor":
 		return runDoctor(ctx, out, logs, rest, *dbPath)
+	case "file-hook":
+		if len(rest) != 0 {
+			return fmt.Errorf("%w: file-hook takes no arguments; it reads the hook input from stdin", model.ErrInvalidInput)
+		}
+		state, err := fileHookState()
+		if err != nil {
+			return err
+		}
+		return runFileHook(ctx, os.Stdin, out, *dbPath, state)
 	case "recall":
 		// Flags are parsed before the database opens, because --brief must
 		// not create a missing database.

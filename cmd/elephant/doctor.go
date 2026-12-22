@@ -84,7 +84,7 @@ func diagnose(ctx context.Context, dbPath string) diagnosticReport {
 	}
 	checks = append(checks, actorCheck(registered))
 	if executable != "" {
-		checks = append(checks, hooksCheck(agent.HookCommand(executable, dbPath)))
+		checks = append(checks, hooksCheck(agent.HookCommand(executable, dbPath), agent.FileHookCommand(executable, dbPath)))
 	}
 	if store == nil {
 		add("remotes", statusWarning, "skipped because the database is unavailable or awaits migration")
@@ -157,31 +157,44 @@ func mcpCheck(executable, database string, registered []agent.State, problems []
 	return diagnosticCheck{Name: "mcp", Status: statusOK, Detail: "configured for " + strings.Join(configured, ", ") + "; launch command: " + command}
 }
 
-// hooksCheck reports Elephant's session-start hooks. They are optional, so
+// hooksCheck reports Elephant's agent hooks. They are optional, so
 // none installed is fine; a hook that runs another binary or database is not.
-func hooksCheck(expected string) diagnosticCheck {
+func hooksCheck(expected, expectedFile string) diagnosticCheck {
 	var installed, stale, problems []string
 	for _, name := range agent.HookNames() {
 		state, err := agent.InspectHook(name, nil)
 		switch {
 		case err != nil:
 			problems = append(problems, name+": "+detail(err))
-		case !state.Installed:
-		case state.Command != expected:
+		case !state.Installed && state.FileCommand == "":
+		case state.Installed && state.Command != expected:
 			stale = append(stale, fmt.Sprintf("%s runs %q; run elephant setup %s --hooks", state.Agent, state.Command, state.Agent))
+		case state.FileCommand != "" && state.FileCommand != expectedFile:
+			stale = append(stale, fmt.Sprintf("%s runs %q; run elephant setup %s --hooks", state.Agent, state.FileCommand, state.Agent))
 		default:
-			installed = append(installed, state.Agent+" ("+state.Path+")")
+			hooks := []string{}
+			if state.Installed {
+				hooks = append(hooks, "session-start")
+			}
+			if state.FileCommand != "" {
+				hooks = append(hooks, "file")
+			}
+			line := fmt.Sprintf("%s: %s (%s)", state.Agent, strings.Join(hooks, " and "), state.Path)
+			if len(hooks) == 1 && (state.FileHook || !state.Installed) {
+				line += fmt.Sprintf(", run elephant setup %s --hooks to add the other", state.Agent)
+			}
+			installed = append(installed, line)
 		}
 	}
 	switch {
 	case len(problems) > 0:
 		return diagnosticCheck{Name: "hooks", Status: statusError, Detail: strings.Join(problems, "; ")}
 	case len(stale) > 0:
-		return diagnosticCheck{Name: "hooks", Status: statusWarning, Detail: strings.Join(stale, "; ") + ". This installation's hook command: " + expected}
+		return diagnosticCheck{Name: "hooks", Status: statusWarning, Detail: strings.Join(stale, "; ") + ". This installation's hook commands: " + expected + " and " + expectedFile}
 	case len(installed) == 0:
 		return diagnosticCheck{Name: "hooks", Status: statusOK, Detail: "none installed; they are optional (elephant setup AGENT --hooks)"}
 	}
-	return diagnosticCheck{Name: "hooks", Status: statusOK, Detail: "session-start hook installed for " + strings.Join(installed, ", ")}
+	return diagnosticCheck{Name: "hooks", Status: statusOK, Detail: "installed for " + strings.Join(installed, "; ")}
 }
 
 // actorCheck reports the actor each registered agent records. Agents launch
