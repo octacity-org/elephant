@@ -3,7 +3,7 @@ module elephant
 go 1.27.3
 
 require (
-	github.com/ata-sesli/zova/bindings/go v1.6.0
+	github.com/ata-sesli/zova/bindings/go v1.6.1
 	github.com/modelcontextprotocol/go-sdk v1.7.0
 	golang.org/x/sys v0.41.0
 )
